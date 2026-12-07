@@ -93,6 +93,12 @@ class FilePreloadManager {
     HlsVariant Function(List<HlsVariant> variants)? hlsVariantSelector,
   }) async => null;
 
+  /// No HLS rendition selection on web; always `null`.
+  Future<VideoSource?> hlsRendition(
+    VideoSource source,
+    HlsVariant Function(List<HlsVariant> variants) choose,
+  ) async => null;
+
   /// No-op on web.
   void cancelPrefetch(String cacheKey) {}
 

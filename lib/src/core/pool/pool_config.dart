@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../lifecycle/lifecycle_policy.dart';
 import '../../platform/platform_interface.dart';
+import '../cache/hls_rendition_selector.dart';
 import '../cache/preload_budget.dart';
 import '../models/playback_config.dart';
 import 'bandwidth_thresholds.dart';
@@ -51,6 +52,7 @@ class VideoPoolConfig {
     this.logLevel = LogLevel.none,
     this.iosAudioCategory = IosAudioCategory.playback,
     this.preloadBudget = const PreloadBudget.seconds(3),
+    this.abrPolicy = const HlsRenditionSelector(),
   }) : assert(maxConcurrent > 0, 'maxConcurrent must be positive'),
        assert(maxConcurrent <= 10, 'maxConcurrent must not exceed 10'),
        assert(preloadCount >= 0, 'preloadCount must be non-negative'),
@@ -119,6 +121,11 @@ class VideoPoolConfig {
   /// Defaults to three seconds of playback; see [PreloadBudget].
   final PreloadBudget preloadBudget;
 
+  /// Picks the HLS rendition for items the pool opens once bandwidth has
+  /// been measured (needs a `FilePreloadManager`). Null leaves the choice
+  /// to the player, which then starts at the master playlist.
+  final HlsRenditionSelector? abrPolicy;
+
   /// Creates a copy with the given fields replaced.
   VideoPoolConfig copyWith({
     int? maxConcurrent,
@@ -133,6 +140,7 @@ class VideoPoolConfig {
     LogLevel? logLevel,
     IosAudioCategory? iosAudioCategory,
     PreloadBudget? preloadBudget,
+    HlsRenditionSelector? abrPolicy,
   }) {
     return VideoPoolConfig(
       maxConcurrent: maxConcurrent ?? this.maxConcurrent,
@@ -150,6 +158,7 @@ class VideoPoolConfig {
       logLevel: logLevel ?? this.logLevel,
       iosAudioCategory: iosAudioCategory ?? this.iosAudioCategory,
       preloadBudget: preloadBudget ?? this.preloadBudget,
+      abrPolicy: abrPolicy ?? this.abrPolicy,
     );
   }
 
@@ -167,7 +176,8 @@ class VideoPoolConfig {
         other.bandwidthThresholds == bandwidthThresholds &&
         other.logLevel == logLevel &&
         other.iosAudioCategory == iosAudioCategory &&
-        other.preloadBudget == preloadBudget;
+        other.preloadBudget == preloadBudget &&
+        other.abrPolicy == abrPolicy;
   }
 
   @override
@@ -183,6 +193,7 @@ class VideoPoolConfig {
     logLevel,
     iosAudioCategory,
     preloadBudget,
+    abrPolicy,
   );
 
   @override

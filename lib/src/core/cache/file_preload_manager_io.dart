@@ -259,6 +259,35 @@ class FilePreloadManager implements ProxyCacheStore {
     }
   }
 
+  /// Resolves the HLS master playlist [source] to one of its variants.
+  ///
+  /// [choose] picks from the variants. Returns a source for the chosen
+  /// variant's media playlist (same headers, the variant URL as cache key),
+  /// or `null` when [source] is not an HLS master playlist or cannot be
+  /// fetched. The master playlist is cached like any prefetched playlist.
+  Future<VideoSource?> hlsRendition(
+    VideoSource source,
+    HlsVariant Function(List<HlsVariant> variants) choose,
+  ) async {
+    if (_disposed || source.type != VideoSourceType.network) return null;
+    if (!isHlsPlaylistUrl(source.url)) return null;
+    try {
+      final top = await _fetchPlaylist(
+        source.cacheKey,
+        source.url,
+        source.headers,
+      );
+      if (top == null) return null;
+      final playlist = HlsPlaylist.parse(top.text, Uri.parse(source.url));
+      if (!playlist.isMaster || playlist.variants.isEmpty) return null;
+      final chosen = choose(playlist.variants).uri.toString();
+      return source.copyWith(url: chosen, cacheKey: chosen);
+    } catch (e) {
+      _reportError('HLS_RENDITION_FAILED', '${source.url}: $e');
+      return null;
+    }
+  }
+
   /// The proxy's port, or `null` while it is not running.
   int? get proxyPort => _proxy?.port;
 

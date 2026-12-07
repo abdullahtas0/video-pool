@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart' hide PlayerState;
 import 'package:media_kit_video/media_kit_video.dart' as media_kit_video;
 
+import '../cache/hls_playlist.dart';
 import '../models/video_source.dart';
 import 'network_tuning.dart';
 import 'player_adapter.dart';
@@ -23,11 +24,14 @@ class MediaKitAdapter implements PlayerAdapter {
   /// If [player] is provided it will be used directly (useful for testing).
   /// Otherwise a new [Player] is created internally using [configuration].
   ///
-  /// When [fastStartHls] is true (the default), the adapter applies a set of
-  /// libmpv properties that reduce HLS (`.m3u8`) startup latency: it begins
-  /// at the lowest variant bitrate so the first segment downloads quickly and
-  /// shrinks the initial read-ahead window. ABR still adapts upward during
-  /// playback. Set this to false to keep media_kit's default behavior.
+  /// When [fastStartHls] is true (the default), the adapter tunes libmpv for
+  /// quick starts: a small initial read-ahead window and, for HLS master
+  /// playlists only, starting at the lowest variant so the first segment
+  /// downloads quickly. libmpv keeps that rendition for the item; it does
+  /// not adapt upward during playback. To start the next item at a better
+  /// rendition, let the pool pick one (`VideoPoolConfig.abrPolicy`), which
+  /// hands the player a media playlist instead of the master. Set this to
+  /// false to keep media_kit's default behavior.
   ///
   /// [videoControllerFactory] creates the [media_kit_video.VideoController]
   /// that renders [player]; inject it in tests where no video output
@@ -39,6 +43,7 @@ class MediaKitAdapter implements PlayerAdapter {
     media_kit_video.VideoController Function(Player player)?
     videoControllerFactory,
   }) : _player = player ?? Player(configuration: configuration),
+       _fastStartHls = fastStartHls,
        _stateNotifier = ValueNotifier<PlayerState>(const PlayerState()) {
     _controller =
         (videoControllerFactory ?? media_kit_video.VideoController.new)(
@@ -53,6 +58,7 @@ class MediaKitAdapter implements PlayerAdapter {
   }
 
   final Player _player;
+  final bool _fastStartHls;
   late final media_kit_video.VideoController _controller;
   final ValueNotifier<PlayerState> _stateNotifier;
 
@@ -101,6 +107,10 @@ class MediaKitAdapter implements PlayerAdapter {
     );
 
     final mediaUri = _mediaUriForSource(source);
+    if (_fastStartHls) {
+      await applyHlsStartTuning(_player, isHls: isHlsPlaylistUrl(mediaUri));
+      if (_disposed) return;
+    }
     await _player.open(
       Media(
         mediaUri,

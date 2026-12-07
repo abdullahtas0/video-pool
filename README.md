@@ -52,7 +52,7 @@ VideoPoolScope(
 | **Memory Pressure** | Responds to `onTrimMemory(RUNNING_CRITICAL)` with emergency flush to 1 player. |
 | **Disk Pre-fetching** | 500MB LRU cache downloads first 2MB of upcoming videos in isolate. Instant playback on scroll-back. |
 | **Audio Focus** | System audio session management. Auto-pause on background, phone call, Spotify, other media app. Responds to iOS interruptions and Android focus changes. |
-| **HLS Fast-Start** | `MediaKitAdapter` tunes libmpv for `.m3u8` streams — starts at the lowest variant so the first segment arrives quickly, then ABR adapts upward. Toggle with `fastStartHls` (default on). |
+| **HLS rendition choice** | With a disk cache, once bandwidth has been measured the pool opens the next HLS item at the highest variant that fits 80% of it (`VideoPoolConfig.abrPolicy`, an `HlsRenditionSelector`). Before the first measurement `MediaKitAdapter` starts master playlists at the lowest variant (`fastStartHls`, default on) so the first segment arrives quickly. libmpv keeps the chosen rendition for that item; it does not switch up or down mid-video. |
 | **Ready-to-use Widgets** | `VideoFeedView` (TikTok), `VideoListView` (Instagram), `VideoCard` — all wiring handled. |
 | **Custom Policies** | Pluggable `LifecyclePolicy` for battery-saver, data-saver, or custom behaviors. |
 | **Debug Logging** | Configurable `LogLevel` shows pool state, swaps, thermal events in dev console. |

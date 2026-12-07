@@ -9,6 +9,7 @@ import '../events/event_ring_buffer.dart';
 import '../events/metrics_snapshot.dart';
 import '../events/pool_event.dart';
 import '../cache/file_preload_manager.dart';
+import '../cache/hls_playlist.dart';
 import '../cache/preload_budget.dart';
 import '../lifecycle/lifecycle_orchestrator.dart';
 import '../lifecycle/lifecycle_policy.dart';
@@ -214,12 +215,38 @@ class VideoPool {
               tier: _bandwidthTier,
             ),
             hlsSeconds: budget.hlsSeconds,
+            hlsVariantSelector: _variantChooser(),
           )
           .catchError((Object e, StackTrace st) {
             _logger.error('Prefetch of $target failed', e, st);
             return null;
           }),
     );
+  }
+
+  /// The [VideoPoolConfig.abrPolicy] choice for [source], once bandwidth
+  /// is known; `null` keeps the source as it is.
+  Future<VideoSource?> _renditionFor(
+    FilePreloadManager manager,
+    VideoSource source,
+  ) async {
+    final choose = _variantChooser();
+    if (choose == null || !isHlsPlaylistUrl(source.url)) return null;
+    final rendition = await manager.hlsRendition(source, choose);
+    if (rendition != null) {
+      _logger.debug('HLS rendition for ${source.url}: ${rendition.url}');
+    }
+    return rendition;
+  }
+
+  /// Variant chooser from [VideoPoolConfig.abrPolicy] and the current
+  /// bandwidth estimate, or `null` without a policy or a measurement.
+  HlsVariant Function(List<HlsVariant>)? _variantChooser() {
+    final policy = config.abrPolicy;
+    final bytesPerSec = _bandwidthEstimator.estimatedBytesPerSec;
+    if (policy == null || bytesPerSec == null) return null;
+    return (variants) =>
+        policy.select(variants, bandwidthBitsPerSec: bytesPerSec * 8);
   }
 
   /// Quality-of-experience bookkeeping for the primary item.
@@ -929,10 +956,12 @@ class VideoPool {
     _watchAdapter(entry);
     if (manager != null) {
       warmStart = manager.isCached(source.cacheKey);
-      final proxied = await manager.playbackUrlFor(source);
+      final playSource = await _renditionFor(manager, source) ?? source;
+      if (_disposed) return false;
+      final proxied = await manager.playbackUrlFor(playSource);
       if (_disposed) return false;
       if (proxied != null) {
-        effectiveSource = source.copyWith(url: proxied, headers: const {});
+        effectiveSource = playSource.copyWith(url: proxied, headers: const {});
         manager.lockKey(source.cacheKey);
         _logger.debug('Index $index plays through cache proxy: $proxied');
       }
