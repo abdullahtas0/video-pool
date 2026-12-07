@@ -5,6 +5,8 @@ import 'package:flutter/widgets.dart';
 import '../core/adapter/player_adapter.dart';
 import '../core/audio/audio_focus_manager.dart';
 import '../core/cache/file_preload_manager.dart';
+import '../core/events/pool_event.dart';
+import '../core/lifecycle/lifecycle_state.dart';
 import '../core/models/video_source.dart';
 import '../core/pool/decoder_budget.dart';
 import '../core/pool/pool_config.dart';
@@ -74,12 +76,16 @@ class VideoPoolScope extends StatefulWidget {
   State<VideoPoolScope> createState() => _VideoPoolScopeState();
 }
 
-class _VideoPoolScopeState extends State<VideoPoolScope>
-    with WidgetsBindingObserver {
+class _VideoPoolScopeState extends State<VideoPoolScope> {
   late VideoPool _pool;
   late AudioFocusManager _audioFocusManager;
   late VideoPoolPlatform _platform;
+  late final AppLifecycleListener _lifecycleListener;
   StreamSubscription<DeviceStatus>? _statusSubscription;
+  StreamSubscription<PoolEvent>? _playSubscription;
+
+  /// Whether the scope paused playback because the app left the foreground.
+  bool _pausedForBackground = false;
 
   @override
   void initState() {
@@ -100,7 +106,18 @@ class _VideoPoolScopeState extends State<VideoPoolScope>
       onPause: _onShouldPause,
       onResume: _onShouldResume,
     );
-    _audioFocusManager.startObserving();
+    // Backgrounding is handled here, independent of audio focus.
+    _audioFocusManager.startObserving(observeLifecycle: false);
+    _lifecycleListener = AppLifecycleListener(onStateChange: _onAppState);
+
+    // Ask for audio focus the first time something actually plays.
+    _playSubscription = _pool.eventStream.listen((event) {
+      if (event is LifecycleEvent &&
+          event.toState == LifecycleState.playing &&
+          !_audioFocusManager.hasFocus) {
+        _audioFocusManager.requestFocus();
+      }
+    });
 
     _startDeviceMonitoring();
   }
@@ -119,6 +136,26 @@ class _VideoPoolScopeState extends State<VideoPoolScope>
     }
   }
 
+  void _onAppState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+        // Leave an earlier suspension (tab switch, focus loss) alone.
+        if (!_pausedForBackground && !_pool.isSuspended) {
+          _pausedForBackground = true;
+          _pool.pauseAll();
+        }
+      case AppLifecycleState.resumed:
+        if (_pausedForBackground) {
+          _pausedForBackground = false;
+          _pool.resumePrimary();
+        }
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.detached:
+        break;
+    }
+  }
+
   void _onShouldPause() {
     _pool.pauseAll();
   }
@@ -131,6 +168,8 @@ class _VideoPoolScopeState extends State<VideoPoolScope>
   @override
   void dispose() {
     _statusSubscription?.cancel();
+    _playSubscription?.cancel();
+    _lifecycleListener.dispose();
 
     // Flutter's State.dispose() is synchronous, but our managers are async.
     // Synchronously cancel subscriptions and mute entries to prevent

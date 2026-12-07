@@ -36,6 +36,9 @@ class AudioFocusManager with WidgetsBindingObserver {
   /// Whether this manager has been disposed.
   bool _disposed = false;
 
+  /// Whether this manager registered itself as a lifecycle observer.
+  bool _observingLifecycle = false;
+
   /// Whether this manager currently holds audio focus.
   bool get hasFocus => _hasFocus;
 
@@ -80,8 +83,15 @@ class AudioFocusManager with WidgetsBindingObserver {
   ///
   /// Call this once after construction. The manager will register itself
   /// as a [WidgetsBindingObserver] and listen to platform audio focus changes.
-  void startObserving() {
-    WidgetsBinding.instance.addObserver(this);
+  ///
+  /// Set [observeLifecycle] to `false` when the caller handles app
+  /// backgrounding itself (as [VideoPoolScope] does); the manager then only
+  /// reacts to audio-focus changes.
+  void startObserving({bool observeLifecycle = true}) {
+    if (observeLifecycle) {
+      WidgetsBinding.instance.addObserver(this);
+      _observingLifecycle = true;
+    }
 
     // Listen to system audio focus changes (e.g. phone call, other app).
     _audioFocusSubscription = _platform.audioFocusStream.listen((gained) {
@@ -107,8 +117,10 @@ class AudioFocusManager with WidgetsBindingObserver {
     switch (state) {
       case AppLifecycleState.paused:
         // Only pause on full background (not inactive, which fires for
-        // system dialogs, app switcher, etc. on iOS).
-        if (_hasFocus && !_wasPlayingBeforeBackground) {
+        // system dialogs, app switcher, etc. on iOS). Backgrounding must
+        // pause even when audio focus was never granted (e.g. web, or a
+        // platform without an audio-focus implementation).
+        if (!_wasPlayingBeforeBackground) {
           _wasPlayingBeforeBackground = true;
           _onShouldPause?.call();
         }
@@ -130,7 +142,7 @@ class AudioFocusManager with WidgetsBindingObserver {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
-    WidgetsBinding.instance.removeObserver(this);
+    if (_observingLifecycle) WidgetsBinding.instance.removeObserver(this);
     await _audioFocusSubscription?.cancel();
     _audioFocusSubscription = null;
     await releaseFocus();

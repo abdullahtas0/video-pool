@@ -221,11 +221,14 @@ void main() {
     m.didChangeAppLifecycleState(AppLifecycleState.paused);
     expect(paused, 1);
     m.dispose();
-  }, skip: 'G7 ile düzelecek');
+  });
 
   group('cache (real local HTTP server)', () {
     late HttpServer server;
     late Directory dir;
+    // B7 initialises the test binding, which mocks every HttpClient with
+    // 400 responses; these tests need real loopback HTTP.
+    setUpAll(() => HttpOverrides.global = null);
     setUp(() async {
       dir = await Directory.systemTemp.createTemp('vp_audit');
       server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
