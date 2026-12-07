@@ -1,5 +1,6 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
+
+import 'package:material_ui/material_ui.dart';
 import 'package:video_pool/video_pool.dart';
 
 /// A debug overlay that shows live pool events.

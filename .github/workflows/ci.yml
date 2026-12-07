@@ -8,14 +8,19 @@ on:
 
 jobs:
   test:
-    name: Analyze & test
+    name: Analyze & test (Flutter ${{ matrix.flutter }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        flutter: ['3.47.x', 'stable']
     steps:
       - uses: actions/checkout@v7
 
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: ${{ matrix.flutter == 'stable' && '' || matrix.flutter }}
           cache: true
 
       - name: Flutter version
@@ -28,7 +33,7 @@ jobs:
         run: dart format --output=none --set-exit-if-changed .
 
       - name: Analyze
-        run: flutter analyze
+        run: flutter analyze --fatal-infos
 
       - name: Run tests
         run: flutter test
@@ -37,7 +42,7 @@ jobs:
         working-directory: example
         run: |
           flutter pub get
-          flutter analyze
+          flutter analyze --fatal-infos
 
       - name: Validate package for publishing
         run: dart pub publish --dry-run

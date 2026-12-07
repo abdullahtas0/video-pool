@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../core/lifecycle/lifecycle_state.dart';
 import '../core/models/playback_config.dart';

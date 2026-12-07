@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:video_pool/video_pool.dart';
 
 /// Live analytics dashboard showing real-time pool metrics, entry states,

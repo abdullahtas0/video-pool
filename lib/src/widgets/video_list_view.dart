@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'video_pool_provider.dart';
 import 'visibility_tracker.dart';

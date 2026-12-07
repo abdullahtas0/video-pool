@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:video_pool/src/core/adapter/player_adapter.dart';
@@ -24,13 +24,11 @@ void main() {
 
   setUp(() {
     mockAdapter = MockPlayerAdapter();
-    when(
-      () => mockAdapter.stateNotifier,
-    ).thenReturn(ValueNotifier(const PlayerState()));
+    when(() => mockAdapter.stateNotifier)
+        .thenReturn(ValueNotifier(const PlayerState()));
     when(() => mockAdapter.estimatedMemoryBytes).thenReturn(0);
-    when(
-      () => mockAdapter.videoWidget,
-    ).thenReturn(const SizedBox(key: Key('mock_video_widget')));
+    when(() => mockAdapter.videoWidget)
+        .thenReturn(const SizedBox(key: Key('mock_video_widget')));
     when(() => mockAdapter.swapSource(any())).thenAnswer((_) async {});
     when(() => mockAdapter.prepare()).thenAnswer((_) async {});
     when(() => mockAdapter.play()).thenAnswer((_) async {});
