@@ -120,15 +120,12 @@ class _VideoPoolScopeState extends State<VideoPoolScope>
   }
 
   void _onShouldPause() {
-    // Pause all playing entries by triggering a visibility change with no
-    // visible items. This effectively pauses the current video.
-    _pool.onVisibilityChanged(primaryIndex: -1, visibilityRatios: const {});
+    _pool.pauseAll();
   }
 
   void _onShouldResume() {
-    // Re-emit the last known visibility state so the video that was
-    // playing before backgrounding resumes without requiring a scroll.
-    _pool.resumeLastState();
+    // Resume the video that was playing before without requiring a scroll.
+    _pool.resumePrimary();
   }
 
   @override

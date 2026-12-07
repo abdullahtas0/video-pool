@@ -120,4 +120,62 @@ void main() {
     expect(plays, 0, reason: 'no play after dispose');
     verify(() => adapters.single.dispose()).called(1);
   });
+
+  test('resolver never sees an index outside 0..itemCount-1', () async {
+    final asked = <int>[];
+    final pool = VideoPool(
+      config: const VideoPoolConfig(maxConcurrent: 3, preloadCount: 2),
+      adapterFactory: (_) => mk(),
+      sourceResolver: (i) {
+        asked.add(i);
+        return videos[i];
+      },
+    );
+    pool.onVisibilityChanged(
+      primaryIndex: 0,
+      visibilityRatios: {-1: 0.2, 0: 1.0},
+      itemCount: 2,
+    );
+    await settle();
+    pool.onVisibilityChanged(primaryIndex: 1, visibilityRatios: {1: 1.0});
+    await settle();
+    pool.onVisibilityChanged(primaryIndex: -1, visibilityRatios: const {});
+    await settle();
+    expect(asked, isNotEmpty);
+    expect(asked.every((i) => i >= 0 && i < 2), isTrue, reason: '$asked');
+    await pool.dispose();
+  });
+
+  test(
+    'pauseAll pauses everything and resumePrimary plays the primary',
+    () async {
+      final pool = VideoPool(
+        config: const VideoPoolConfig(maxConcurrent: 2, preloadCount: 1),
+        adapterFactory: (_) => mk(),
+        sourceResolver: (i) => videos[i],
+      );
+      pool.onVisibilityChanged(primaryIndex: 0, visibilityRatios: {0: 1.0});
+      await settle();
+      expect(pool.getEntryForIndex(0)!.lifecycleState, LifecycleState.playing);
+
+      await pool.pauseAll();
+      expect(pool.isSuspended, isTrue);
+      expect(pool.getEntryForIndex(0)!.lifecycleState, LifecycleState.paused);
+      final primary = pool.getEntryForIndex(0)!.adapter as MockPlayerAdapter;
+      verify(() => primary.pause()).called(greaterThan(0));
+
+      // Scrolling while suspended prepares but does not play.
+      plays = 0;
+      pool.onVisibilityChanged(primaryIndex: 1, visibilityRatios: {1: 1.0});
+      await settle();
+      expect(plays, 0);
+
+      await pool.resumePrimary();
+      await settle();
+      expect(pool.isSuspended, isFalse);
+      expect(pool.getEntryForIndex(1)!.lifecycleState, LifecycleState.playing);
+      expect(plays, 1);
+      await pool.dispose();
+    },
+  );
 }

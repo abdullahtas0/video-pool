@@ -266,11 +266,24 @@ class VideoPool {
   /// Uses threshold state comparison to skip redundant reconciliations.
   /// Only reconciles when the primary index changes or a video crosses the
   /// [VideoPoolConfig.visibilityPlayThreshold] boundary.
+  ///
+  /// [itemCount], when given, bounds every index the pool will hand to the
+  /// source resolver. Indices `< 0` or `>= itemCount` are never resolved; a
+  /// negative [primaryIndex] is ignored (use [pauseAll] to stop playback).
   void onVisibilityChanged({
     required int primaryIndex,
     required Map<int, double> visibilityRatios,
+    int? itemCount,
   }) {
     if (_disposed) return;
+    if (itemCount != null) this.itemCount = itemCount;
+    if (!_isValidIndex(primaryIndex)) return;
+    if (visibilityRatios.keys.any((i) => !_isValidIndex(i))) {
+      visibilityRatios = {
+        for (final e in visibilityRatios.entries)
+          if (_isValidIndex(e.key)) e.key: e.value,
+      };
+    }
 
     // Compute which indices are above the play threshold.
     final currentPlayable = <int>{};
@@ -316,6 +329,59 @@ class VideoPool {
         await _reconcile(primaryIndex, visibilityRatios);
       }
     });
+  }
+
+  /// Number of items in the feed, when known.
+  ///
+  /// Indices outside `0..itemCount-1` are never passed to the source
+  /// resolver. The feed widgets keep this up to date through
+  /// [onVisibilityChanged].
+  int? itemCount;
+
+  bool _isValidIndex(int index) =>
+      index >= 0 && (itemCount == null || index < itemCount!);
+
+  /// Whether playback is suspended by [pauseAll] (background, audio focus
+  /// loss, or the app). Reconciliation still prepares entries while
+  /// suspended but does not start playback.
+  bool _suspended = false;
+
+  /// Whether playback is currently suspended by [pauseAll].
+  bool get isSuspended => _suspended;
+
+  /// Pause every playing entry and suspend auto-play until [resumePrimary].
+  ///
+  /// Used for app backgrounding and audio-focus loss. Scrolling while
+  /// suspended still assigns and prepares players, it just does not start
+  /// them.
+  Future<void> pauseAll() {
+    if (_disposed) return Future<void>.value();
+    _suspended = true;
+    return _enqueue('pauseAll', () async {
+      for (final entry in List<PoolEntry>.of(_entries)) {
+        final state = entry.lifecycleState;
+        if (state != LifecycleState.playing &&
+            state != LifecycleState.buffering) {
+          continue;
+        }
+        try {
+          await entry.adapter.pause();
+        } catch (e, st) {
+          _logger.error('pauseAll: pause failed for ${entry.id}', e, st);
+        }
+        if (_disposed) return;
+        _setState(entry, LifecycleState.paused);
+      }
+    });
+  }
+
+  /// Lift a [pauseAll] suspension and resume the primary (most visible)
+  /// video from the last known visibility state.
+  Future<void> resumePrimary() {
+    if (_disposed) return Future<void>.value();
+    _suspended = false;
+    resumeLastState();
+    return _activeReconciliation ?? Future<void>.value();
   }
 
   /// Run [step] after every previously queued step.
@@ -596,6 +662,13 @@ class VideoPool {
       }
       if (_disposed || entry.assignedIndex != index) return;
     }
+    if (_suspended) {
+      // Suspended (background / focus loss): keep the frame, don't play.
+      if (entry.lifecycleState == LifecycleState.preparing) {
+        _setState(entry, LifecycleState.ready);
+      }
+      return;
+    }
     _setState(entry, LifecycleState.playing);
     try {
       // Restore full volume before playing. A cached/reused entry may have
@@ -614,6 +687,7 @@ class VideoPool {
   /// Resolve [index] to a source, treating resolver exceptions as "no
   /// source" (reported as an [ErrorEvent]).
   VideoSource? _resolve(int index) {
+    if (!_isValidIndex(index)) return null;
     try {
       return _sourceResolver(index);
     } catch (e, st) {

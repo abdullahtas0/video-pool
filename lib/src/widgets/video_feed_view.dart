@@ -92,6 +92,7 @@ class _VideoFeedViewState extends State<VideoFeedView> {
     pool.onVisibilityChanged(
       primaryIndex: update.primaryIndex,
       visibilityRatios: update.visibilityRatios,
+      itemCount: widget.sources.length,
     );
   }
 
@@ -113,6 +114,7 @@ class _VideoFeedViewState extends State<VideoFeedView> {
           pool?.onVisibilityChanged(
             primaryIndex: update.primaryIndex,
             visibilityRatios: update.visibilityRatios,
+            itemCount: widget.sources.length,
           );
         }
 

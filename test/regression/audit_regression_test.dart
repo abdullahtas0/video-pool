@@ -121,7 +121,6 @@ void main() {
       }, (e, _) => errors.add(e));
       expect(errors, isEmpty);
     },
-    skip: 'G6 ile düzelecek',
   );
 
   test('B3 primary plays without waiting for a neighbour prepare()', () async {
