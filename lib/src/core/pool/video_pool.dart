@@ -194,6 +194,12 @@ class VideoPool {
   /// Whether the pool has been disposed.
   bool _disposed = false;
 
+  /// Number of queued steps currently executing (0 or 1).
+  int _stepsRunning = 0;
+
+  /// How long [dispose] waits for an in-flight step before tearing down.
+  static const Duration disposeStepTimeout = Duration(seconds: 5);
+
   /// Ring buffer storing the last 1000 pool events for metrics computation.
   final EventRingBuffer _eventBuffer = EventRingBuffer();
 
@@ -305,12 +311,68 @@ class VideoPool {
 
     // Serialize reconciliation: wait for previous run to finish, then
     // only run if no newer call has superseded us.
-    _activeReconciliation = (_activeReconciliation ?? Future<void>.value())
-        .then((_) {
-          if (version == _reconciliationVersion && !_disposed) {
-            return _reconcile(primaryIndex, visibilityRatios);
-          }
-        });
+    _enqueue('reconcile', () async {
+      if (version == _reconciliationVersion) {
+        await _reconcile(primaryIndex, visibilityRatios);
+      }
+    });
+  }
+
+  /// Run [step] after every previously queued step.
+  ///
+  /// A failing step is reported as an [ErrorEvent] and never breaks the
+  /// chain: the next step always runs. Steps are skipped once the pool is
+  /// disposed.
+  Future<void> _enqueue(String name, Future<void> Function() step) {
+    final previous = _activeReconciliation ?? Future<void>.value();
+    final next = previous.then((_) async {
+      if (_disposed) return;
+      _stepsRunning++;
+      try {
+        await step();
+      } catch (e, st) {
+        _logger.error('Pool step "$name" failed', e, st);
+        _emit(
+          ErrorEvent(
+            code: 'STEP_FAILED',
+            message: '$name failed: $e',
+            fatal: false,
+          ),
+        );
+      } finally {
+        _stepsRunning--;
+      }
+    });
+    _activeReconciliation = next;
+    return next;
+  }
+
+  /// Set [entry]'s lifecycle state unless the pool or entry is gone.
+  void _setState(PoolEntry entry, LifecycleState state) {
+    if (_disposed || !_entries.contains(entry)) return;
+    final from = entry.lifecycleState;
+    if (from == state) return;
+    entry.lifecycleNotifier.value = state;
+    _emit(
+      LifecycleEvent(
+        entryId: entry.id,
+        index: entry.assignedIndex ?? -1,
+        fromState: from,
+        toState: state,
+      ),
+    );
+  }
+
+  /// Report a failure for [index] and put [entry] into the error state.
+  void _fail(PoolEntry entry, int index, String code, Object error) {
+    _emit(
+      ErrorEvent(
+        code: code,
+        message: 'Index $index (entry ${entry.id}): $error',
+        fatal: false,
+      ),
+    );
+    if (entry.assignedIndex == index) _setState(entry, LifecycleState.error);
   }
 
   /// Called by scroll widgets with current scroll metrics for prediction.
@@ -416,111 +478,34 @@ class VideoPool {
       ),
     );
 
-    // Step 4: Execute the plan.
+    // Step 4: Execute the plan. Every slot is handled on its own: one
+    // failing adapter marks only its entry as errored.
 
     // 4a: Release entries that are no longer needed.
     for (final index in plan.toRelease) {
+      if (_disposed) return;
       final entry = _getEntryForIndex(index);
-      if (entry != null) {
-        await _releaseEntry(entry);
-      }
+      if (entry != null) await _releaseEntry(entry);
     }
 
     // 4b: Preload adjacent slots.
     for (final index in plan.toPreload) {
-      final existingEntry = _getEntryForIndex(index);
-      if (existingEntry != null) {
-        // Already assigned — cache hit.
-        _cacheHits++;
-        // Safety: if this entry was previously playing but is now only
-        // preloaded (not primary), pause it to prevent audio overlap.
-        if (existingEntry.lifecycleState == LifecycleState.playing) {
-          _logger.debug(
-            'Pausing preloaded entry ${existingEntry.id} (was playing)',
-          );
-          try {
-            await existingEntry.adapter.setVolume(0);
-            await existingEntry.adapter.pause();
-          } catch (e, st) {
-            _logger.error(
-              'Pause preloaded entry failed for ${existingEntry.id}',
-              e,
-              st,
-            );
-          }
-          existingEntry.lifecycleNotifier.value = LifecycleState.paused;
-        }
-        continue;
-      }
-      final source = _sourceResolver(index);
-      if (source == null) continue;
-
-      final idleEntry = _findIdleEntry();
-      if (idleEntry == null) {
-        _logger.warning('No idle entry available for preload of index $index');
-        continue;
-      }
-      _cacheMisses++;
-      await _assignEntry(idleEntry, index, source);
-      idleEntry.lifecycleNotifier.value = LifecycleState.preparing;
-      try {
-        await idleEntry.adapter.prepare();
-        if (idleEntry.assignedIndex == index) {
-          idleEntry.lifecycleNotifier.value = LifecycleState.ready;
-        }
-      } catch (e, st) {
-        _logger.error('Preload failed for index $index', e, st);
-        if (idleEntry.assignedIndex == index) {
-          idleEntry.lifecycleNotifier.value = LifecycleState.error;
-        }
-      }
+      if (_disposed) return;
+      await _preloadIndex(index);
     }
 
     // 4c: Play the primary index.
     for (final index in plan.toPlay) {
-      var entry = _getEntryForIndex(index);
-      if (entry != null) {
-        _cacheHits++;
-      } else {
-        final source = _sourceResolver(index);
-        if (source == null) continue;
-        entry = _findIdleEntry();
-        if (entry == null) {
-          _logger.warning('No idle entry available for play of index $index');
-          continue;
-        }
-        _cacheMisses++;
-        await _assignEntry(entry, index, source);
-        entry.lifecycleNotifier.value = LifecycleState.preparing;
-        try {
-          await entry.adapter.prepare();
-        } catch (e, st) {
-          _logger.error('Prepare failed for index $index', e, st);
-          entry.lifecycleNotifier.value = LifecycleState.error;
-          continue;
-        }
-      }
-      entry.lifecycleNotifier.value = LifecycleState.playing;
-      try {
-        // Restore full volume before playing. A cached/reused entry may have
-        // been muted earlier — either when it was demoted to a preload slot
-        // (see 4b) or released (see [_releaseEntry]). Without this, scrolling
-        // back to an already-loaded video would replay it silently, because
-        // volume is only reset to full inside [PlayerAdapter.swapSource],
-        // which does not run on a cache hit.
-        await entry.adapter.setVolume(1.0);
-        await entry.adapter.play();
-      } catch (e, st) {
-        _logger.error('Play failed for index $index', e, st);
-        entry.lifecycleNotifier.value = LifecycleState.error;
-      }
+      if (_disposed) return;
+      await _playIndex(index);
     }
 
     // 4d: Pause visible-but-not-primary slots.
     for (final index in plan.toPause) {
+      if (_disposed) return;
       final entry = _getEntryForIndex(index);
       if (entry == null) continue;
-      entry.lifecycleNotifier.value = LifecycleState.paused;
+      _setState(entry, LifecycleState.paused);
       try {
         await entry.adapter.pause();
       } catch (e, st) {
@@ -528,9 +513,120 @@ class VideoPool {
       }
     }
 
+    if (_disposed) return;
     // Notify widgets that reconciliation is complete so they can rebuild
     // and pick up newly assigned entries.
     reconciliationNotifier.value++;
+  }
+
+  /// Assign and prepare an entry for [index] without playing it.
+  Future<void> _preloadIndex(int index) async {
+    final existingEntry = _getEntryForIndex(index);
+    if (existingEntry != null) {
+      // Already assigned — cache hit.
+      _cacheHits++;
+      // Safety: if this entry was previously playing but is now only
+      // preloaded (not primary), pause it to prevent audio overlap.
+      if (existingEntry.lifecycleState == LifecycleState.playing) {
+        _logger.debug(
+          'Pausing preloaded entry ${existingEntry.id} (was playing)',
+        );
+        try {
+          await existingEntry.adapter.setVolume(0);
+          await existingEntry.adapter.pause();
+        } catch (e, st) {
+          _logger.error(
+            'Pause preloaded entry failed for ${existingEntry.id}',
+            e,
+            st,
+          );
+        }
+        _setState(existingEntry, LifecycleState.paused);
+      }
+      return;
+    }
+    final source = _resolve(index);
+    if (source == null) return;
+
+    final idleEntry = _findIdleEntry();
+    if (idleEntry == null) {
+      _logger.warning('No idle entry available for preload of index $index');
+      return;
+    }
+    _cacheMisses++;
+    if (!await _assignEntry(idleEntry, index, source)) return;
+    if (_disposed || idleEntry.assignedIndex != index) return;
+    _setState(idleEntry, LifecycleState.preparing);
+    try {
+      await idleEntry.adapter.prepare();
+      if (_disposed) return;
+      if (idleEntry.assignedIndex == index) {
+        _setState(idleEntry, LifecycleState.ready);
+      }
+    } catch (e, st) {
+      _logger.error('Preload failed for index $index', e, st);
+      _fail(idleEntry, index, 'PREPARE_FAILED', e);
+    }
+  }
+
+  /// Make sure [index] has a prepared entry and start playback.
+  Future<void> _playIndex(int index) async {
+    var entry = _getEntryForIndex(index);
+    if (entry != null) {
+      _cacheHits++;
+      if (entry.lifecycleState == LifecycleState.error) return;
+    } else {
+      final source = _resolve(index);
+      if (source == null) return;
+      entry = _findIdleEntry();
+      if (entry == null) {
+        _logger.warning('No idle entry available for play of index $index');
+        return;
+      }
+      _cacheMisses++;
+      if (!await _assignEntry(entry, index, source)) return;
+      if (_disposed || entry.assignedIndex != index) return;
+      _setState(entry, LifecycleState.preparing);
+      try {
+        await entry.adapter.prepare();
+      } catch (e, st) {
+        _logger.error('Prepare failed for index $index', e, st);
+        _fail(entry, index, 'PREPARE_FAILED', e);
+        return;
+      }
+      if (_disposed || entry.assignedIndex != index) return;
+    }
+    _setState(entry, LifecycleState.playing);
+    try {
+      // Restore full volume before playing. A cached/reused entry may have
+      // been muted earlier — either when it was demoted to a preload slot
+      // or released. Without this, scrolling back to an already-loaded
+      // video would replay it silently.
+      await entry.adapter.setVolume(1.0);
+      if (_disposed) return;
+      await entry.adapter.play();
+    } catch (e, st) {
+      _logger.error('Play failed for index $index', e, st);
+      _fail(entry, index, 'PLAY_FAILED', e);
+    }
+  }
+
+  /// Resolve [index] to a source, treating resolver exceptions as "no
+  /// source" (reported as an [ErrorEvent]).
+  VideoSource? _resolve(int index) {
+    try {
+      return _sourceResolver(index);
+    } catch (e, st) {
+      _logger.error('sourceResolver threw for index $index', e, st);
+      _emit(
+        ErrorEvent(
+          code: 'RESOLVER_FAILED',
+          message: 'sourceResolver($index) threw: $e',
+          fatal: false,
+        ),
+      );
+      return null;
+    }
   }
 
   /// Release a player from its current assignment back to the idle pool.
@@ -553,19 +649,21 @@ class VideoPool {
     } catch (e, st) {
       _logger.error('Pause during release failed for entry ${entry.id}', e, st);
     }
+    if (_disposed || !_entries.contains(entry)) return;
     entry.release();
   }
 
-  /// Assign an idle entry to a new video index via [swapSource].
+  /// Assign an idle entry to a new video index via [PlayerAdapter.swapSource].
   ///
-  /// If a [FilePreloadManager] is configured, checks the disk cache first
-  /// and uses the local file path instead of the network URL.
-  Future<void> _assignEntry(
+  /// Returns `false` when the swap failed; the entry then stays assigned to
+  /// [index] in the [LifecycleState.error] state so the UI can offer a retry.
+  Future<bool> _assignEntry(
     PoolEntry entry,
     int index,
     VideoSource source,
   ) async {
     _logger.debug('Assigning entry ${entry.id} to index $index');
+    final fromIndex = entry.lastAssignedIndex ?? -1;
 
     // Play through the cache proxy when a disk cache is configured: cached
     // bytes come from disk, the rest streams from the origin and is cached
@@ -574,9 +672,13 @@ class VideoPool {
     var effectiveSource = source;
     var warmStart = false;
     final manager = _filePreloadManager;
+    // Claim the entry before the first await so a concurrent step cannot
+    // pick the same idle entry.
+    entry.assignTo(index, source);
     if (manager != null) {
       warmStart = manager.isCached(source.cacheKey);
       final proxied = await manager.playbackUrlFor(source);
+      if (_disposed) return false;
       if (proxied != null) {
         effectiveSource = source.copyWith(url: proxied, headers: const {});
         manager.lockKey(source.cacheKey);
@@ -584,25 +686,22 @@ class VideoPool {
       }
     }
 
-    // Store the original source (not effectiveSource) so that
-    // entry.currentSource.cacheKey always matches the logical cache key
-    // for lock/unlock operations. The player receives effectiveSource
-    // which may point to a local file path.
-    entry.assignTo(index, source);
     try {
       final sw = Stopwatch()..start();
       await entry.adapter.swapSource(effectiveSource);
       sw.stop();
+      if (_disposed) return false;
       _swapCount++;
       _emit(
         SwapEvent(
           entryId: entry.id,
-          fromIndex: -1,
+          fromIndex: fromIndex,
           toIndex: index,
           durationMs: sw.elapsedMilliseconds,
           isWarmStart: warmStart,
         ),
       );
+      return true;
     } catch (e, st) {
       _logger.error('swapSource failed for entry ${entry.id}', e, st);
       _emit(
@@ -612,11 +711,10 @@ class VideoPool {
           fatal: false,
         ),
       );
-      if (_filePreloadManager != null) {
-        _filePreloadManager.unlockKey(source.cacheKey);
+      if (!_disposed && entry.assignedIndex == index) {
+        _setState(entry, LifecycleState.error);
       }
-      entry.release();
-      rethrow;
+      return false;
     }
   }
 
@@ -754,10 +852,7 @@ class VideoPool {
       }
       // Serialize emergency flush through the reconciliation chain to
       // prevent concurrent modification of entries.
-      _activeReconciliation = (_activeReconciliation ?? Future<void>.value())
-          .then((_) {
-            if (!_disposed) return _emergencyFlush();
-          });
+      _enqueue('emergencyFlush', _emergencyFlush);
     }
 
     // When pressure drops from terminal/critical to normal/warning,
@@ -877,9 +972,22 @@ class VideoPool {
   /// Dispose all entries and shut down the pool.
   ///
   /// After calling this, the pool cannot be used again.
+  ///
+  /// Waits (up to [disposeStepTimeout]) for an in-flight step to observe
+  /// the disposal and unwind before adapters and notifiers are torn down,
+  /// so no step touches a disposed adapter or notifier.
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+
+    final inFlight = _activeReconciliation;
+    if (inFlight != null && _stepsRunning > 0) {
+      try {
+        await inFlight.timeout(disposeStepTimeout);
+      } catch (_) {
+        // A hung adapter call must not block shutdown forever.
+      }
+    }
 
     // Cancel token subscription before releasing tokens, to prevent
     // the listener from trying to emit through the closing event controller.
@@ -907,12 +1015,12 @@ class VideoPool {
           _filePreloadManager?.unlockKey(entry.currentSource!.cacheKey);
         }
         await entry.adapter.dispose();
-        entry.disposeNotifier();
         _memoryManager.untrack(entry.id);
         _disposeCount++;
       } catch (e, st) {
         _logger.error('Dispose failed for entry ${entry.id}', e, st);
       }
+      entry.disposeNotifier();
     }
 
     await _filePreloadManager?.dispose();

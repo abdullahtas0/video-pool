@@ -22,6 +22,7 @@ void main() {
 
   late List<MockPlayerAdapter> adapters;
   late List<VideoSource> swapped;
+  var plays = 0;
 
   MockPlayerAdapter mk({
     Future<void> Function(VideoSource s)? onSwap,
@@ -39,7 +40,7 @@ void main() {
     when(() => a.prepare()).thenAnswer((_) async {
       if (onPrepare != null) await onPrepare(a);
     });
-    when(() => a.play()).thenAnswer((_) async {});
+    when(() => a.play()).thenAnswer((_) async => plays++);
     when(() => a.pause()).thenAnswer((_) async {});
     when(() => a.dispose()).thenAnswer((_) async {});
     when(() => a.setVolume(any())).thenAnswer((_) async {});
@@ -52,6 +53,7 @@ void main() {
   setUp(() {
     adapters = [];
     swapped = [];
+    plays = 0;
   });
 
   final videos = List.generate(
@@ -83,22 +85,16 @@ void main() {
       pool.onVisibilityChanged(primaryIndex: 0, visibilityRatios: {0: 1.0});
       await Future<void>.delayed(const Duration(milliseconds: 50));
       expect(poolErrors, isNotEmpty, reason: 'failure surfaces as ErrorEvent');
-      for (final a in adapters) {
-        clearInteractions(a);
-      }
+      plays = 0;
       pool.onVisibilityChanged(primaryIndex: 3, visibilityRatios: {3: 1.0});
       await Future<void>.delayed(const Duration(milliseconds: 50));
       pool.onVisibilityChanged(primaryIndex: 5, visibilityRatios: {5: 1.0});
       await Future<void>.delayed(const Duration(milliseconds: 50));
-      var plays = 0;
-      for (final a in adapters) {
-        plays += verify(() => a.play()).callCount;
-      }
       expect(plays, greaterThan(0));
       await pool.dispose();
     }, (e, _) => errors.add(e));
     expect(errors, isEmpty, reason: 'no unhandled async error leaks out');
-  }, skip: 'G5 ile düzelecek');
+  });
 
   test(
     'B2 README resolver + negative primary index keeps the pool alive',
@@ -120,10 +116,6 @@ void main() {
         pool.resumeLastState();
         pool.onVisibilityChanged(primaryIndex: 2, visibilityRatios: {2: 1.0});
         await Future<void>.delayed(const Duration(milliseconds: 20));
-        var plays = 0;
-        for (final a in adapters) {
-          plays += verify(() => a.play()).callCount;
-        }
         expect(plays, greaterThan(0));
         await pool.dispose();
       }, (e, _) => errors.add(e));
@@ -182,7 +174,7 @@ void main() {
     verify(() => adapters.first.dispose()).called(1);
     verifyNever(() => adapters.first.play());
     expect(errors, isEmpty);
-  }, skip: 'G5 ile düzelecek');
+  });
 
   test('B5 pressure recovery respects the DecoderBudget', () async {
     final budget = GlobalDecoderBudget(totalTokens: 2);
@@ -327,7 +319,6 @@ void main() {
         expect(m.currentCacheSizeBytes, lessThanOrEqualTo(2 * 2 * 1024 * 1024));
         await m.dispose();
       },
-      skip: 'G4 ile düzelecek',
     );
   });
 }
