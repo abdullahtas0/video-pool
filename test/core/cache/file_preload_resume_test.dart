@@ -141,7 +141,7 @@ void main() {
         expect(manager.isCached('partial-key'), isTrue);
       });
 
-      test('returns path for complete entries', () async {
+      test('returns path only for entries holding the whole file', () async {
         manager = FilePreloadManager(cacheDirectory: tempDir.path);
 
         final completeCached = CachedFile(
@@ -150,6 +150,7 @@ void main() {
           cachedAt: DateTime.now(),
           cacheKey: 'complete-key',
           complete: true,
+          totalBytes: 2048,
         );
 
         await File(completeCached.path).writeAsBytes(List.filled(2048, 0));
@@ -238,6 +239,7 @@ void main() {
           cachedAt: oldTime,
           cacheKey: 'old-complete',
           complete: true,
+          totalBytes: 1024,
         );
 
         await File(oldComplete.path).writeAsBytes(List.filled(1024, 0));

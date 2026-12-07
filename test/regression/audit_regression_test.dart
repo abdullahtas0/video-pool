@@ -3,6 +3,7 @@
 // Each test asserts the FIXED behaviour. The original reproductions live in
 // docs/plans/assets/2026-12-07-video-pool-repro_test.dart.txt.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/widgets.dart';
@@ -268,8 +269,16 @@ void main() {
       expect(File(path!).lengthSync(), lessThan(5 * 1024 * 1024));
       expect(m.getCachedPath(url('big.mp4')), isNull);
       expect(path.endsWith('.tmp'), isFalse);
+      expect(path, endsWith('.mp4'));
+      // Played through the proxy, the full 5 MB arrives intact.
+      final proxied = await m.playbackUrlFor(VideoSource(url: url('big.mp4')));
+      final client = HttpClient();
+      final res = await (await client.getUrl(Uri.parse(proxied!))).close();
+      final bytes = await res.fold<int>(0, (n, c) => n + c.length);
+      client.close();
+      expect(bytes, 5 * 1024 * 1024);
       await m.dispose();
-    }, skip: 'G3 ile düzelecek');
+    });
 
     test('B9 pool never plays a local HLS playlist copy', () async {
       final m = FilePreloadManager(cacheDirectory: dir.path);
@@ -284,8 +293,22 @@ void main() {
       pool.onVisibilityChanged(primaryIndex: 0, visibilityRatios: {0: 1.0});
       await Future<void>.delayed(const Duration(milliseconds: 50));
       expect(swapped.single.type, VideoSourceType.network);
+      expect(
+        swapped.single.url,
+        startsWith('http://127.0.0.1:${m.proxyPort}/'),
+      );
+      // The proxied playlist carries absolute, proxied segment URIs.
+      final client = HttpClient();
+      final res = await (await client.getUrl(Uri.parse(swapped.single.url)))
+          .close();
+      final text = await res.transform(const Utf8Decoder()).join();
+      client.close();
+      final segment = text
+          .split('\n')
+          .firstWhere((l) => l.isNotEmpty && !l.startsWith('#'));
+      expect(Uri.parse(segment).queryParameters['u'], url('seg0.ts'));
       await pool.dispose();
-    }, skip: 'G3 ile düzelecek');
+    });
 
     test(
       'B10 LRU entry-count eviction deletes files and fixes accounting',

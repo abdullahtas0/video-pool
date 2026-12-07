@@ -101,6 +101,8 @@ class VideoPool {
       _totalCreated++;
     }
 
+    _cacheSubscription = _filePreloadManager?.events.listen(_onCacheEvent);
+
     _logger.info(
       'Pool $_poolId initialized with ${_entries.length} entries '
       '(requested $desiredCount, granted $effectiveMaxConcurrent), '
@@ -131,6 +133,33 @@ class VideoPool {
 
   /// Subscription to token events from the decoder budget.
   StreamSubscription<TokenEvent>? _tokenSubscription;
+
+  /// Subscription to disk-cache events (errors, hits, transfers).
+  StreamSubscription<PoolEvent>? _cacheSubscription;
+
+  /// Smallest network transfer that counts as a bandwidth sample; tiny
+  /// probe requests are dominated by latency and would skew the estimate.
+  static const int _minBandwidthSampleBytes = 64 * 1024;
+
+  /// Forward cache events and feed real transfer sizes to the estimator.
+  void _onCacheEvent(PoolEvent event) {
+    if (_disposed) return;
+    _emit(event);
+    if (event is CacheEvent) {
+      final ms = event.downloadDurationMs;
+      if (ms != null && event.sizeBytes >= _minBandwidthSampleBytes) {
+        _bandwidthEstimator.addSample(event.sizeBytes, ms);
+        _emit(
+          BandwidthSampleEvent(
+            bytesReceived: event.sizeBytes,
+            durationMs: ms,
+            estimatedBytesPerSec: _bandwidthEstimator.estimatedBytesPerSec ?? 0,
+            concurrentDownloadsCount: 1,
+          ),
+        );
+      }
+    }
+  }
 
   /// Estimates network bandwidth from prefetch download durations.
   final BandwidthEstimator _bandwidthEstimator = BandwidthEstimator();
@@ -538,38 +567,20 @@ class VideoPool {
   ) async {
     _logger.debug('Assigning entry ${entry.id} to index $index');
 
-    // Check disk cache for a local copy.
+    // Play through the cache proxy when a disk cache is configured: cached
+    // bytes come from disk, the rest streams from the origin and is cached
+    // while it plays. Returns null on web and for DASH/non-network sources,
+    // which then play from their original URL.
     var effectiveSource = source;
-    if (_filePreloadManager != null) {
-      final cachedPath = _filePreloadManager.getCachedPath(source.cacheKey);
-      if (cachedPath != null) {
-        effectiveSource = source.copyWith(
-          url: cachedPath,
-          type: VideoSourceType.file,
-        );
-        _filePreloadManager.lockKey(source.cacheKey);
-        _logger.debug('Cache hit for index $index: $cachedPath');
-      } else {
-        // Fire-and-forget prefetch with bandwidth measurement.
-        final sw = Stopwatch()..start();
-        _filePreloadManager.prefetch(source).then((path) {
-          sw.stop();
-          if (path != null && !_disposed) {
-            _bandwidthEstimator.addSample(
-              2 * 1024 * 1024, // bytesToFetch default
-              sw.elapsedMilliseconds,
-            );
-            _emit(
-              BandwidthSampleEvent(
-                bytesReceived: 2 * 1024 * 1024,
-                durationMs: sw.elapsedMilliseconds,
-                estimatedBytesPerSec:
-                    _bandwidthEstimator.estimatedBytesPerSec ?? 0,
-                concurrentDownloadsCount: 1,
-              ),
-            );
-          }
-        });
+    var warmStart = false;
+    final manager = _filePreloadManager;
+    if (manager != null) {
+      warmStart = manager.isCached(source.cacheKey);
+      final proxied = await manager.playbackUrlFor(source);
+      if (proxied != null) {
+        effectiveSource = source.copyWith(url: proxied, headers: const {});
+        manager.lockKey(source.cacheKey);
+        _logger.debug('Index $index plays through cache proxy: $proxied');
       }
     }
 
@@ -589,7 +600,7 @@ class VideoPool {
           fromIndex: -1,
           toIndex: index,
           durationMs: sw.elapsedMilliseconds,
-          isWarmStart: effectiveSource != source,
+          isWarmStart: warmStart,
         ),
       );
     } catch (e, st) {
@@ -873,6 +884,7 @@ class VideoPool {
     // Cancel token subscription before releasing tokens, to prevent
     // the listener from trying to emit through the closing event controller.
     await _tokenSubscription?.cancel();
+    await _cacheSubscription?.cancel();
 
     // Release all tokens back to the shared budget.
     if (_decoderBudget != null && _grantedTokens > 0) {

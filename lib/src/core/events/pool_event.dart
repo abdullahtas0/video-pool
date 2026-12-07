@@ -119,6 +119,7 @@ class CacheEvent extends PoolEvent {
     required this.action,
     required this.sizeBytes,
     this.downloadDurationMs,
+    this.diskBytes = 0,
   });
 
   /// The cache key (typically the video URL or a hash of it).
@@ -127,12 +128,19 @@ class CacheEvent extends PoolEvent {
   /// What happened to this cache entry.
   final CacheAction action;
 
-  /// The size of the cached data in bytes.
+  /// Bytes involved in this event.
+  ///
+  /// For [CacheAction.hit] / [CacheAction.miss] (a request served by the
+  /// play-while-caching proxy) this is the number of bytes fetched from the
+  /// network; for [CacheAction.prefetchComplete] the bytes downloaded; for
+  /// [CacheAction.evict] the size of the deleted file.
   final int sizeBytes;
 
-  /// How long the download took in milliseconds.
-  ///
-  /// Only set for [CacheAction.prefetchComplete]; `null` otherwise.
+  /// Bytes served from disk for a proxied request (0 otherwise).
+  final int diskBytes;
+
+  /// How long the network transfer took in milliseconds, when bytes were
+  /// downloaded (prefetch or proxied request); `null` otherwise.
   final int? downloadDurationMs;
 }
 

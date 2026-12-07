@@ -133,6 +133,7 @@ void main() {
         {
           'path': fakePath,
           'sizeBytes': 15,
+          'totalBytes': 15,
           'cachedAt': DateTime.now().toIso8601String(),
           'cacheKey': 'https://example.com/video.mp4',
         },

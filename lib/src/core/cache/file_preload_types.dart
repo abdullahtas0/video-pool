@@ -15,6 +15,8 @@ class CachedFile {
     this.etag,
     int? targetBytes,
     this.lastCheckedAt,
+    this.totalBytes,
+    this.contentType,
   }) : targetBytes = targetBytes ?? sizeBytes;
 
   /// Creates a [CachedFile] from a JSON map (for manifest deserialization).
@@ -34,6 +36,8 @@ class CachedFile {
       lastCheckedAt: json['lastCheckedAt'] != null
           ? DateTime.parse(json['lastCheckedAt'] as String)
           : null,
+      totalBytes: json['totalBytes'] as int?,
+      contentType: json['contentType'] as String?,
     );
   }
 
@@ -49,9 +53,21 @@ class CachedFile {
   /// The cache key associated with this entry.
   final String cacheKey;
 
-  /// Whether the download completed successfully.
-  /// `false` means the file is a partial download eligible for resume.
+  /// Whether the last download into this file finished without error.
+  ///
+  /// `false` means an interrupted download that is eligible for resume.
+  /// `true` does **not** mean the whole video is on disk — a prefetch only
+  /// stores a prefix. Use [isWholeFile] for that.
   final bool complete;
+
+  /// Full size of the remote resource in bytes, when the origin reported it.
+  final int? totalBytes;
+
+  /// MIME type reported by the origin, if known.
+  final String? contentType;
+
+  /// Whether the file holds the entire resource (not just a prefix).
+  bool get isWholeFile => totalBytes != null && sizeBytes >= totalBytes!;
 
   /// ETag from the server response, used for resume validation via If-Range.
   final String? etag;
@@ -73,5 +89,7 @@ class CachedFile {
     'etag': etag,
     'targetBytes': targetBytes,
     'lastCheckedAt': lastCheckedAt?.toIso8601String(),
+    'totalBytes': totalBytes,
+    'contentType': contentType,
   };
 }
