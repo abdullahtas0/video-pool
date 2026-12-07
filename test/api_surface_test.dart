@@ -22,6 +22,8 @@ void main() {
       "export 'src/core/adapter/player_state.dart';",
       "export 'src/core/audio/audio_focus_manager.dart';",
       "export 'src/core/cache/file_preload_manager.dart';",
+      "export 'src/core/cache/hls_playlist.dart' show HlsVariant;",
+      "export 'src/core/cache/preload_budget.dart';",
       "export 'src/core/events/metrics_snapshot.dart';",
       "export 'src/core/events/pool_event.dart';",
       "export 'src/core/lifecycle/lifecycle_policy.dart';",

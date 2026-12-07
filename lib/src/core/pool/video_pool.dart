@@ -9,6 +9,7 @@ import '../events/event_ring_buffer.dart';
 import '../events/metrics_snapshot.dart';
 import '../events/pool_event.dart';
 import '../cache/file_preload_manager.dart';
+import '../cache/preload_budget.dart';
 import '../lifecycle/lifecycle_orchestrator.dart';
 import '../lifecycle/lifecycle_policy.dart';
 import '../lifecycle/lifecycle_state.dart';
@@ -19,6 +20,7 @@ import '../models/playback_config.dart';
 import '../models/thermal_status.dart';
 import '../models/video_source.dart';
 import '../prediction/predictive_scroll_engine.dart';
+import 'bandwidth_thresholds.dart';
 import 'decoder_budget.dart';
 import 'pool_config.dart';
 import 'pool_entry.dart';
@@ -174,6 +176,51 @@ class VideoPool {
 
   /// Next entry ID (monotonically increasing, never reused).
   int _nextEntryId = 0;
+
+  /// Direction of the last swipe: 1 towards higher indices, -1 back.
+  int _scrollDirection = 1;
+
+  /// Bandwidth tier from the current estimate.
+  BandwidthTier get _bandwidthTier => BandwidthTier.of(
+    _bandwidthEstimator.estimatedBytesPerSec,
+    config.bandwidthThresholds ?? const BandwidthThresholds(),
+  );
+
+  /// Fetch the item just past the preloaded players, in the swipe
+  /// direction, to disk using [VideoPoolConfig.preloadBudget]. When the
+  /// direction flips, prefetches for the old direction are cancelled.
+  void _prefetchAhead(int primary, int previousPrimary) {
+    final manager = _filePreloadManager;
+    if (manager == null || _disposed) return;
+    var flipped = false;
+    if (previousPrimary >= 0) {
+      final direction = primary > previousPrimary ? 1 : -1;
+      flipped = direction != _scrollDirection;
+      _scrollDirection = direction;
+    }
+    final target = primary + _scrollDirection * (config.preloadCount + 1);
+    final source = _isValidIndex(target) ? _resolve(target) : null;
+    if (flipped) {
+      manager.cancelPrefetchesExcept({?source?.cacheKey});
+    }
+    if (source == null || _suspended) return;
+    final budget = config.preloadBudget;
+    unawaited(
+      manager
+          .prefetch(
+            source,
+            bytesToFetch: budget.progressiveBytes(
+              bitrateBitsPerSec: source.bitrateBitsPerSec,
+              tier: _bandwidthTier,
+            ),
+            hlsSeconds: budget.hlsSeconds,
+          )
+          .catchError((Object e, StackTrace st) {
+            _logger.error('Prefetch of $target failed', e, st);
+            return null;
+          }),
+    );
+  }
 
   /// Quality-of-experience bookkeeping for the primary item.
   final QoeTracker _qoe;
@@ -345,9 +392,13 @@ class VideoPool {
     _primaryVisible = primaryVisible;
 
     // State changed — update tracking.
+    final previousPrimary = _lastPrimaryIndex;
     _lastPrimaryIndex = primaryIndex;
     _primaryIndex.value = primaryIndex;
     _emitAll(_qoe.onPrimary(primaryIndex));
+    if (previousPrimary != primaryIndex) {
+      _prefetchAhead(primaryIndex, previousPrimary);
+    }
     _lastPlayableIndices = currentPlayable;
     // Store reference directly — no Map.of() copy (zero GC pressure).
     _lastVisibilityRatios = visibilityRatios;

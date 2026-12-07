@@ -22,6 +22,8 @@ export 'src/core/adapter/player_state.dart';
 
 // Cache
 export 'src/core/cache/file_preload_manager.dart';
+export 'src/core/cache/hls_playlist.dart' show HlsVariant;
+export 'src/core/cache/preload_budget.dart';
 
 // Lifecycle
 export 'src/core/lifecycle/lifecycle_policy.dart';

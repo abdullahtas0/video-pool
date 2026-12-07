@@ -104,4 +104,39 @@ void main() {
       await m.dispose();
     },
   );
+
+  test(
+    'HLS prefetch fetches the segments covering the budget seconds',
+    () async {
+      final hls = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final requested = <String>[];
+      hls.listen((req) async {
+        requested.add(req.uri.path);
+        if (req.uri.path.endsWith('.m3u8')) {
+          req.response.write(
+            '#EXTM3U\n#EXT-X-TARGETDURATION:2\n'
+            '${List.generate(6, (i) => '#EXTINF:2.0,\nseg$i.ts\n').join()}'
+            '#EXT-X-ENDLIST\n',
+          );
+        } else {
+          req.response.add(List<int>.filled(1000, 7));
+        }
+        await req.response.close();
+      });
+      final manager = FilePreloadManager(cacheDirectory: dir.path);
+      const budget = PreloadBudget.seconds(5);
+      final path = await manager.prefetch(
+        VideoSource(url: 'http://127.0.0.1:${hls.port}/live/index.m3u8'),
+        hlsSeconds: budget.hlsSeconds,
+      );
+      expect(path, isNotNull);
+      expect(requested.where((p) => p.endsWith('.ts')).toList()..sort(), [
+        '/live/seg0.ts',
+        '/live/seg1.ts',
+        '/live/seg2.ts',
+      ]);
+      await manager.dispose();
+      await hls.close(force: true);
+    },
+  );
 }

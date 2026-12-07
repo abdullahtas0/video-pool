@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../lifecycle/lifecycle_policy.dart';
 import '../../platform/platform_interface.dart';
+import '../cache/preload_budget.dart';
 import '../models/playback_config.dart';
 import 'bandwidth_thresholds.dart';
 
@@ -49,6 +50,7 @@ class VideoPoolConfig {
     this.bandwidthThresholds,
     this.logLevel = LogLevel.none,
     this.iosAudioCategory = IosAudioCategory.playback,
+    this.preloadBudget = const PreloadBudget.seconds(3),
   }) : assert(maxConcurrent > 0, 'maxConcurrent must be positive'),
        assert(maxConcurrent <= 10, 'maxConcurrent must not exceed 10'),
        assert(preloadCount >= 0, 'preloadCount must be non-negative'),
@@ -111,6 +113,12 @@ class VideoPoolConfig {
   /// other apps' audio. Ignored on other platforms.
   final IosAudioCategory iosAudioCategory;
 
+  /// How much of the next video beyond the preloaded players is fetched to
+  /// disk ahead of the user (needs a `FilePreloadManager`).
+  ///
+  /// Defaults to three seconds of playback; see [PreloadBudget].
+  final PreloadBudget preloadBudget;
+
   /// Creates a copy with the given fields replaced.
   VideoPoolConfig copyWith({
     int? maxConcurrent,
@@ -124,6 +132,7 @@ class VideoPoolConfig {
     BandwidthThresholds? bandwidthThresholds,
     LogLevel? logLevel,
     IosAudioCategory? iosAudioCategory,
+    PreloadBudget? preloadBudget,
   }) {
     return VideoPoolConfig(
       maxConcurrent: maxConcurrent ?? this.maxConcurrent,
@@ -140,6 +149,7 @@ class VideoPoolConfig {
       bandwidthThresholds: bandwidthThresholds ?? this.bandwidthThresholds,
       logLevel: logLevel ?? this.logLevel,
       iosAudioCategory: iosAudioCategory ?? this.iosAudioCategory,
+      preloadBudget: preloadBudget ?? this.preloadBudget,
     );
   }
 
@@ -156,7 +166,8 @@ class VideoPoolConfig {
         other.defaultPlaybackConfig == defaultPlaybackConfig &&
         other.bandwidthThresholds == bandwidthThresholds &&
         other.logLevel == logLevel &&
-        other.iosAudioCategory == iosAudioCategory;
+        other.iosAudioCategory == iosAudioCategory &&
+        other.preloadBudget == preloadBudget;
   }
 
   @override
@@ -171,6 +182,7 @@ class VideoPoolConfig {
     bandwidthThresholds,
     logLevel,
     iosAudioCategory,
+    preloadBudget,
   );
 
   @override
