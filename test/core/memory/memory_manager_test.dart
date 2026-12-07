@@ -19,9 +19,8 @@ void main() {
   PoolEntry createEntry(int id, {int memoryBytes = 30 * 1024 * 1024}) {
     final adapter = MockPlayerAdapter();
     when(() => adapter.estimatedMemoryBytes).thenReturn(memoryBytes);
-    when(
-      () => adapter.stateNotifier,
-    ).thenReturn(ValueNotifier(const PlayerState()));
+    when(() => adapter.stateNotifier)
+        .thenReturn(ValueNotifier(const PlayerState()));
     return PoolEntry(id: id, adapter: adapter);
   }
 

@@ -16,9 +16,8 @@ void main() {
 
   setUp(() {
     mockAdapter = MockPlayerAdapter();
-    when(
-      () => mockAdapter.stateNotifier,
-    ).thenReturn(ValueNotifier(const PlayerState()));
+    when(() => mockAdapter.stateNotifier)
+        .thenReturn(ValueNotifier(const PlayerState()));
     when(() => mockAdapter.estimatedMemoryBytes).thenReturn(0);
 
     pool = VideoPool(
