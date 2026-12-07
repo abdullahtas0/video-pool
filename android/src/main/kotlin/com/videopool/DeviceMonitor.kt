@@ -39,8 +39,8 @@ class DeviceMonitor(val context: Context) : EventChannel.StreamHandler, Componen
         }
     }
 
-    // Current memory pressure level tracked via ComponentCallbacks2
-    private var currentMemoryPressureLevel = 0
+    /// Memory pressure derived from trim callbacks and periodic samples.
+    private val memoryPressure = MemoryPressureTracker()
 
     // MARK: - EventChannel.StreamHandler
 
@@ -83,13 +83,7 @@ class DeviceMonitor(val context: Context) : EventChannel.StreamHandler, Componen
     // MARK: - ComponentCallbacks2 (Memory Pressure)
 
     override fun onTrimMemory(level: Int) {
-        currentMemoryPressureLevel = when {
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> 3 // terminal
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> 2      // critical
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> 1 // warning
-            else -> 0                                                       // normal
-        }
-
+        memoryPressure.onTrimMemory(level)
         // Immediately send update on memory pressure change
         sendStatusUpdate()
     }
@@ -98,8 +92,9 @@ class DeviceMonitor(val context: Context) : EventChannel.StreamHandler, Componen
         // Not used; required by ComponentCallbacks2.
     }
 
+    @Deprecated("Deprecated in Java")
     override fun onLowMemory() {
-        currentMemoryPressureLevel = 3 // terminal
+        memoryPressure.onLowMemory()
         sendStatusUpdate()
     }
 
@@ -108,10 +103,16 @@ class DeviceMonitor(val context: Context) : EventChannel.StreamHandler, Componen
     private fun sendStatusUpdate() {
         val sink = eventSink ?: return
 
+        // API 34+ no longer sends RUNNING_* trim levels; sample instead.
+        memoryPressure.onMemorySample(isLowMemory())
+        if (memoryPressure.isBackgrounded && isForeground()) {
+            memoryPressure.onForeground()
+        }
+
         val status = mapOf<String, Any>(
             "thermalLevel" to getThermalLevel(),
             "availableMemoryBytes" to getAvailableMemory(),
-            "memoryPressureLevel" to currentMemoryPressureLevel,
+            "memoryPressureLevel" to memoryPressure.currentLevel,
             "batteryLevel" to getBatteryLevel(),
             "isLowPowerMode" to isLowPowerMode(),
         )
@@ -166,6 +167,22 @@ class DeviceMonitor(val context: Context) : EventChannel.StreamHandler, Componen
         val memInfo = ActivityManager.MemoryInfo()
         activityManager?.getMemoryInfo(memInfo)
         return memInfo.availMem
+    }
+
+    private fun isForeground(): Boolean {
+        val info = ActivityManager.RunningAppProcessInfo()
+        ActivityManager.getMyMemoryState(info)
+        return info.importance <=
+            ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+    }
+
+    private fun isLowMemory(): Boolean {
+        val activityManager =
+            context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                ?: return false
+        val memInfo = ActivityManager.MemoryInfo()
+        activityManager.getMemoryInfo(memInfo)
+        return memInfo.lowMemory
     }
 
     // MARK: - Battery
