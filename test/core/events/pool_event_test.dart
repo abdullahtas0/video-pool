@@ -214,6 +214,7 @@ void main() {
         ErrorEvent() => 'error',
         PredictionEvent() => 'prediction',
         TokenEvent() => 'token',
+        QoeEvent() => 'qoe',
       };
 
       expect(label, 'swap');

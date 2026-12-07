@@ -310,3 +310,51 @@ class PredictionEvent extends PoolEvent {
   /// The actual index the user landed on, or `null` if not yet resolved.
   final int? actualIndex;
 }
+
+/// Quality-of-experience measurements for the item that is playing.
+///
+/// All durations come from the pool's clock, so tests can drive them with a
+/// fake clock (see `VideoPool.clock`).
+sealed class QoeEvent extends PoolEvent {
+  /// Creates a QoE event for [index].
+  QoeEvent({required this.index});
+
+  /// The feed index the measurement belongs to.
+  final int index;
+}
+
+/// The primary item showed its first frame.
+class PlaybackStartEvent extends QoeEvent {
+  /// Creates a playback start event.
+  PlaybackStartEvent({
+    required super.index,
+    required this.timeToFirstFrameMs,
+    required this.swipeToPlayMs,
+  });
+
+  /// Time from the item first becoming visible to its first frame.
+  final int timeToFirstFrameMs;
+
+  /// Time from the item becoming the primary (the swipe settling on it) to
+  /// its first frame. At most [timeToFirstFrameMs].
+  final int swipeToPlayMs;
+}
+
+/// Playback of the primary item stalled to buffer and then continued (or
+/// stopped).
+class RebufferEvent extends QoeEvent {
+  /// Creates a rebuffer event.
+  RebufferEvent({required super.index, required this.durationMs});
+
+  /// How long the stall lasted.
+  final int durationMs;
+}
+
+/// A stretch of uninterrupted playback of the primary item ended.
+class WatchTimeEvent extends QoeEvent {
+  /// Creates a watch time event.
+  WatchTimeEvent({required super.index, required this.durationMs});
+
+  /// How long the item played in this stretch.
+  final int durationMs;
+}

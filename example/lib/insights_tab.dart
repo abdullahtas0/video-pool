@@ -249,6 +249,52 @@ class _MetricsGrid extends StatelessWidget {
             ),
           ],
         ),
+        Row(
+          children: [
+            Expanded(
+              child: _MetricCard(
+                label: 'First frame p50 / p95',
+                value:
+                    '${m?.timeToFirstFrameP50Ms ?? 0} / '
+                    '${m?.timeToFirstFrameP95Ms ?? 0} ms',
+                color: const Color(0xFF00E676),
+                icon: Icons.timer,
+              ),
+            ),
+            Expanded(
+              child: _MetricCard(
+                label: 'Swipe to play p50 / p95',
+                value:
+                    '${m?.swipeToPlayP50Ms ?? 0} / '
+                    '${m?.swipeToPlayP95Ms ?? 0} ms',
+                color: const Color(0xFF26C6DA),
+                icon: Icons.swipe_vertical,
+              ),
+            ),
+          ],
+        ),
+        Row(
+          children: [
+            Expanded(
+              child: _MetricCard(
+                label: 'Rebuffers',
+                value:
+                    '${m?.rebufferCount ?? 0} '
+                    '(${((m?.rebufferDurationMs ?? 0) / 1000).toStringAsFixed(1)} s)',
+                color: const Color(0xFFFF7043),
+                icon: Icons.hourglass_bottom,
+              ),
+            ),
+            Expanded(
+              child: _MetricCard(
+                label: 'Watch time',
+                value: '${((m?.watchTimeMs ?? 0) / 1000).toStringAsFixed(1)} s',
+                color: const Color(0xFFB0BEC5),
+                icon: Icons.visibility,
+              ),
+            ),
+          ],
+        ),
       ],
     );
   }
@@ -736,6 +782,18 @@ class _EventRecord {
       TokenEvent e => (
         'TOKEN ${e.runtimeType} pool=${e.poolId}',
         const Color(0xFF9E9E9E),
+      ),
+      PlaybackStartEvent e => (
+        'START idx ${e.index} ttff=${e.timeToFirstFrameMs}ms swipe=${e.swipeToPlayMs}ms',
+        const Color(0xFF00E676),
+      ),
+      RebufferEvent e => (
+        'STALL idx ${e.index} ${e.durationMs}ms',
+        const Color(0xFFFF9800),
+      ),
+      WatchTimeEvent e => (
+        'WATCH idx ${e.index} ${e.durationMs}ms',
+        const Color(0xFFB0BEC5),
       ),
     };
 

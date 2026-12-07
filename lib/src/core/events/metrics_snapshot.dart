@@ -19,6 +19,14 @@ class MetricsSnapshot {
     required this.totalEvents,
     this.avgBandwidthBytesPerSec = 0.0,
     this.predictionAccuracy = 0.0,
+    this.timeToFirstFrameP50Ms = 0,
+    this.timeToFirstFrameP95Ms = 0,
+    this.swipeToPlayP50Ms = 0,
+    this.swipeToPlayP95Ms = 0,
+    this.playbackStarts = 0,
+    this.rebufferCount = 0,
+    this.rebufferDurationMs = 0,
+    this.watchTimeMs = 0,
   });
 
   /// The wall-clock time this snapshot was computed, in milliseconds since epoch.
@@ -53,6 +61,46 @@ class MetricsSnapshot {
   /// considered. Returns 0.0 when there are no resolved predictions.
   final double predictionAccuracy;
 
+  /// Median time from an item becoming visible to its first frame
+  /// ([PlaybackStartEvent.timeToFirstFrameMs]); 0 without samples.
+  final int timeToFirstFrameP50Ms;
+
+  /// 95th percentile of [PlaybackStartEvent.timeToFirstFrameMs].
+  final int timeToFirstFrameP95Ms;
+
+  /// Median time from a swipe settling on an item to its first frame
+  /// ([PlaybackStartEvent.swipeToPlayMs]); 0 without samples.
+  final int swipeToPlayP50Ms;
+
+  /// 95th percentile of [PlaybackStartEvent.swipeToPlayMs].
+  final int swipeToPlayP95Ms;
+
+  /// Number of [PlaybackStartEvent]s (items that reached a first frame).
+  final int playbackStarts;
+
+  /// Number of stalls after playback had started ([RebufferEvent]s).
+  final int rebufferCount;
+
+  /// Total stall time across [RebufferEvent]s.
+  final int rebufferDurationMs;
+
+  /// Total playing time across [WatchTimeEvent]s.
+  final int watchTimeMs;
+
+  /// Stall time relative to stall plus watch time (0.0–1.0).
+  double get rebufferRatio {
+    final total = rebufferDurationMs + watchTimeMs;
+    return total == 0 ? 0.0 : rebufferDurationMs / total;
+  }
+
+  /// Nearest-rank percentile [p] (0–100) of [values]; 0 when empty.
+  static int percentile(List<int> values, double p) {
+    if (values.isEmpty) return 0;
+    final sorted = [...values]..sort();
+    final rank = (p / 100 * sorted.length).ceil().clamp(1, sorted.length);
+    return sorted[rank - 1];
+  }
+
   /// Computes a [MetricsSnapshot] from the current contents of [buffer].
   ///
   /// Iterates over the buffer's snapshot exactly once, accumulating all
@@ -69,6 +117,11 @@ class MetricsSnapshot {
     var bandwidthSum = 0;
     var predictionResolvedCount = 0;
     var predictionAccurateCount = 0;
+    final ttff = <int>[];
+    final swipe = <int>[];
+    var rebuffers = 0;
+    var rebufferMs = 0;
+    var watchMs = 0;
 
     for (final event in events) {
       switch (event) {
@@ -97,6 +150,17 @@ class MetricsSnapshot {
               predictionAccurateCount++;
             }
           }
+        case PlaybackStartEvent(
+          :final timeToFirstFrameMs,
+          :final swipeToPlayMs,
+        ):
+          ttff.add(timeToFirstFrameMs);
+          swipe.add(swipeToPlayMs);
+        case RebufferEvent(:final durationMs):
+          rebuffers++;
+          rebufferMs += durationMs;
+        case WatchTimeEvent(:final durationMs):
+          watchMs += durationMs;
         case _:
           break;
       }
@@ -118,6 +182,14 @@ class MetricsSnapshot {
       predictionAccuracy: predictionResolvedCount > 0
           ? predictionAccurateCount / predictionResolvedCount.toDouble()
           : 0.0,
+      timeToFirstFrameP50Ms: percentile(ttff, 50),
+      timeToFirstFrameP95Ms: percentile(ttff, 95),
+      swipeToPlayP50Ms: percentile(swipe, 50),
+      swipeToPlayP95Ms: percentile(swipe, 95),
+      playbackStarts: ttff.length,
+      rebufferCount: rebuffers,
+      rebufferDurationMs: rebufferMs,
+      watchTimeMs: watchMs,
     );
   }
 }

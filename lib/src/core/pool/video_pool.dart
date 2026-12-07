@@ -13,6 +13,7 @@ import '../lifecycle/lifecycle_orchestrator.dart';
 import '../lifecycle/lifecycle_policy.dart';
 import '../lifecycle/lifecycle_state.dart';
 import '../memory/memory_manager.dart';
+import '../metrics/qoe_tracker.dart';
 import '../memory/memory_pressure_level.dart';
 import '../models/playback_config.dart';
 import '../models/thermal_status.dart';
@@ -61,13 +62,18 @@ class VideoPool {
   /// provided, the pool requests decoder tokens from the shared budget
   /// instead of using [VideoPoolConfig.maxConcurrent] directly. This allows
   /// multiple pools (e.g. main feed + PiP) to share hardware decoder slots.
+  ///
+  /// [clock] is the time source for QoE metrics ([QoeEvent]s); it defaults
+  /// to [DateTime.now] and exists so tests can use a fake clock.
   VideoPool({
     required this.config,
     required PlayerAdapter Function(int id) adapterFactory,
     required this._sourceResolver,
     this._filePreloadManager,
     this._decoderBudget,
+    DateTime Function()? clock,
   }) : _adapterFactory = adapterFactory,
+       _qoe = QoeTracker(clock ?? DateTime.now),
        _poolId = 'pool_${_poolIdCounter++}',
        _logger = VideoPoolLogger(level: config.logLevel),
        _orchestrator = LifecycleOrchestrator(
@@ -168,6 +174,15 @@ class VideoPool {
 
   /// Next entry ID (monotonically increasing, never reused).
   int _nextEntryId = 0;
+
+  /// Quality-of-experience bookkeeping for the primary item.
+  final QoeTracker _qoe;
+
+  void _emitAll(List<PoolEvent> events) {
+    for (final event in events) {
+      _emit(event);
+    }
+  }
 
   /// Elapsed time since pool creation.
   ///
@@ -308,6 +323,8 @@ class VideoPool {
       }
     }
 
+    _qoe.updateVisibility(visibilityRatios);
+
     // Hysteresis on the primary's visibility: it starts playing at
     // visibilityPlayThreshold and pauses only below
     // visibilityPauseThreshold. A primary without a ratio counts as visible.
@@ -330,6 +347,7 @@ class VideoPool {
     // State changed — update tracking.
     _lastPrimaryIndex = primaryIndex;
     _primaryIndex.value = primaryIndex;
+    _emitAll(_qoe.onPrimary(primaryIndex));
     _lastPlayableIndices = currentPlayable;
     // Store reference directly — no Map.of() copy (zero GC pressure).
     _lastVisibilityRatios = visibilityRatios;
@@ -525,9 +543,15 @@ class VideoPool {
     if (prediction.confidence >= 0.7) {
       // High confidence: trigger prefetch for target (disk cache only, no
       // decoder allocation).
-      final source = _sourceResolver(prediction.targetIndex);
-      if (source != null && _filePreloadManager != null) {
-        _filePreloadManager.prefetch(source);
+      final source = _resolve(prediction.targetIndex);
+      final manager = _filePreloadManager;
+      if (source != null && manager != null) {
+        unawaited(
+          manager.prefetch(source).catchError((Object e, StackTrace st) {
+            _logger.error('Predictive prefetch failed', e, st);
+            return null;
+          }),
+        );
       }
     }
     // Low confidence: don't do anything extra, normal adjacent preload
@@ -930,6 +954,7 @@ class VideoPool {
     if (_disposed || entry.isIdle || !_entries.contains(entry)) return;
     final index = entry.assignedIndex!;
     final current = entry.lifecycleState;
+    if (index == _lastPrimaryIndex) _emitAll(_qoe.onPhase(index, state.phase));
     switch (state.phase) {
       case PlaybackPhase.error:
         if (current != LifecycleState.error) {
