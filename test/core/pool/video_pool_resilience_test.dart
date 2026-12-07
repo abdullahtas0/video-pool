@@ -243,4 +243,54 @@ void main() {
       await pool.dispose();
     },
   );
+
+  test(
+    'decoder budget is never exceeded, also through revoke and recovery',
+    () async {
+      final budget = GlobalDecoderBudget(totalTokens: 2);
+      var live = 0;
+      var maxLive = 0;
+      final pool = VideoPool(
+        config: const VideoPoolConfig(maxConcurrent: 3, preloadCount: 1),
+        adapterFactory: (_) {
+          final a = mk();
+          live++;
+          if (live > maxLive) maxLive = live;
+          when(() => a.dispose()).thenAnswer((_) async => live--);
+          return a;
+        },
+        sourceResolver: (i) => videos[i],
+        decoderBudget: budget,
+      );
+      pool.onVisibilityChanged(primaryIndex: 4, visibilityRatios: {4: 1.0});
+      await settle();
+      expect(live, 2);
+
+      // Budget shrinks: the pool gives up the entry farthest from the primary.
+      budget.reduceBudget();
+      await settle();
+      expect(live, 1);
+      expect(pool.getEntryForIndex(4), isNotNull, reason: 'primary survives');
+
+      // Pressure relief cannot recover beyond the granted tokens.
+      pool.onDeviceStatusChanged(
+        thermalLevel: ThermalLevel.nominal,
+        memoryPressure: MemoryPressureLevel.normal,
+      );
+      await settle();
+      expect(live, 1);
+
+      budget.restoreBudget(2);
+      pool.onDeviceStatusChanged(
+        thermalLevel: ThermalLevel.nominal,
+        memoryPressure: MemoryPressureLevel.normal,
+      );
+      await settle();
+      expect(live, 2);
+      expect(maxLive, 2);
+      expect(budget.allocations.values.single, 2);
+      await pool.dispose();
+      expect(live, 0);
+    },
+  );
 }

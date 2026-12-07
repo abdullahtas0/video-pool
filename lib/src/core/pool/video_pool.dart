@@ -984,6 +984,54 @@ class VideoPool {
     if (_disposed) return;
     // Forward token events to the pool's event stream.
     _emit(event);
+    if (event is TokenRevokedEvent && event.poolId == _poolId) {
+      _grantedTokens = (_grantedTokens - event.revokedCount).clamp(0, 10);
+      _enqueue('tokenRevoked', _shrinkToGrantedTokens);
+    }
+  }
+
+  /// Dispose entries until no more adapters exist than decoder tokens are
+  /// granted. Idle entries go first, then the one farthest from the primary;
+  /// the primary itself is never disposed and one entry always survives.
+  Future<void> _shrinkToGrantedTokens() async {
+    while (_entries.length > _grantedTokens && _entries.length > 1) {
+      if (_disposed) return;
+      final victim = _farthestEntry();
+      if (victim == null) return;
+      _logger.info('Decoder token revoked: disposing entry ${victim.id}');
+      if (victim.currentSource != null) {
+        _filePreloadManager?.unlockKey(victim.currentSource!.cacheKey);
+      }
+      _unwatchAdapter(victim);
+      _entries.remove(victim);
+      _memoryManager.untrack(victim.id);
+      try {
+        await victim.adapter.dispose();
+      } catch (e, st) {
+        _logger.error('Dispose after revoke failed for ${victim.id}', e, st);
+      }
+      victim.disposeNotifier();
+      _disposeCount++;
+    }
+    if (!_disposed) reconciliationNotifier.value++;
+  }
+
+  PoolEntry? _farthestEntry() {
+    PoolEntry? best;
+    var bestScore = -1;
+    for (final entry in _entries) {
+      final index = entry.assignedIndex;
+      if (index != null && index == _lastPrimaryIndex) continue;
+      final score = index == null
+          ? 1 <<
+                30 // idle entries are the cheapest to drop
+          : (index - _lastPrimaryIndex).abs();
+      if (score > bestScore) {
+        bestScore = score;
+        best = entry;
+      }
+    }
+    return best;
   }
 
   /// Get current pool statistics.
@@ -1054,9 +1102,7 @@ class VideoPool {
     // attempt to recover disposed entries back to maxConcurrent.
     if (_memoryPressure == MemoryPressureLevel.normal ||
         _memoryPressure == MemoryPressureLevel.warning) {
-      if (_entries.length < config.maxConcurrent) {
-        _tryRecoverEntries();
-      }
+      _tryRecoverEntries();
     }
 
     _logger.info(
@@ -1069,7 +1115,15 @@ class VideoPool {
   /// Creates new adapters to fill the pool back to [config.maxConcurrent]
   /// when memory pressure has subsided.
   void _tryRecoverEntries() {
-    final toRecover = config.maxConcurrent - _entries.length;
+    final desired = config.maxConcurrent.clamp(1, 10);
+    final budget = _decoderBudget;
+    if (budget != null && _grantedTokens < desired) {
+      // Ask the shared budget for the tokens given up earlier; recovery
+      // never creates more adapters than tokens are granted.
+      _grantedTokens += budget.requestTokens(_poolId, desired - _grantedTokens);
+    }
+    final target = budget == null ? desired : _grantedTokens;
+    final toRecover = target - _entries.length;
     if (toRecover <= 0) return;
 
     _logger.info('Recovering $toRecover pool entries after pressure relief');

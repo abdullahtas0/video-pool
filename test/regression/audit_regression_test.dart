@@ -191,7 +191,7 @@ void main() {
     expect(pool.statistics.totalCreated, 2, reason: 'budget grants 2');
     expect(budget.allocations.values.single, 2);
     await pool.dispose();
-  }, skip: 'G11 ile düzelecek');
+  });
 
   test('B6 adapter runtime error reaches the lifecycle', () async {
     final pool = VideoPool(
