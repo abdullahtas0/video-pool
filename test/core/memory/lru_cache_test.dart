@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:video_pool/video_pool.dart';
+import 'package:video_pool/src/core/memory/lru_cache.dart';
 
 void main() {
   group('LruCache', () {

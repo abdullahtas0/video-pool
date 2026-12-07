@@ -1,4 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:video_pool/src/core/lifecycle/lifecycle_orchestrator.dart';
+import 'package:video_pool/src/core/pool/video_pool_logger.dart';
 import 'package:video_pool/video_pool.dart';
 
 void main() {

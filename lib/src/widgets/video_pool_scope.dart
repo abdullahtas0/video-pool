@@ -11,6 +11,7 @@ import '../core/models/video_source.dart';
 import '../core/pool/decoder_budget.dart';
 import '../core/pool/pool_config.dart';
 import '../core/pool/video_pool.dart';
+import '../core/pool/video_pool_controller.dart';
 import '../platform/default_platform.dart';
 import '../platform/device_status.dart';
 import '../platform/platform_interface.dart';
@@ -19,8 +20,8 @@ import 'video_pool_provider.dart';
 /// A [StatefulWidget] that owns the lifecycle of a [VideoPool].
 ///
 /// Creates the pool on initialization and disposes it when the widget is
-/// removed from the tree. Also manages [AudioFocusManager] and
-/// [DeviceMonitor] integration.
+/// removed from the tree. Also handles audio focus, app backgrounding and
+/// native device monitoring (thermal and memory pressure).
 ///
 /// Usage:
 /// ```dart
@@ -38,7 +39,8 @@ class VideoPoolScope extends StatefulWidget {
   /// [adapterFactory] is called to create each player adapter instance.
   /// [sourceResolver] maps video indices to their [VideoSource].
   /// [platform] is the platform interface for audio focus and device
-  /// monitoring. Defaults to [DeviceMonitor] if not provided.
+  /// monitoring. Defaults to [defaultVideoPoolPlatform] if not provided.
+  /// [controller], if given, is attached to the pool for app-side control.
   const VideoPoolScope({
     super.key,
     required this.config,
@@ -47,6 +49,7 @@ class VideoPoolScope extends StatefulWidget {
     this.platform,
     this.filePreloadManager,
     this.decoderBudget,
+    this.controller,
     required this.child,
   });
 
@@ -60,7 +63,7 @@ class VideoPoolScope extends StatefulWidget {
   final VideoSourceResolver sourceResolver;
 
   /// Platform interface for audio focus and device monitoring.
-  /// If null, a default [DeviceMonitor] is created.
+  /// If null, [defaultVideoPoolPlatform] picks one for the current platform.
   final VideoPoolPlatform? platform;
 
   /// Optional disk cache manager for preloading video data.
@@ -68,6 +71,9 @@ class VideoPoolScope extends StatefulWidget {
 
   /// Optional shared decoder budget for cooperative multi-pool.
   final DecoderBudget? decoderBudget;
+
+  /// Optional controller attached to the pool this scope creates.
+  final VideoPoolController? controller;
 
   /// The widget below this scope in the tree.
   final Widget child;
@@ -100,6 +106,8 @@ class _VideoPoolScopeState extends State<VideoPoolScope> {
       filePreloadManager: widget.filePreloadManager,
       decoderBudget: widget.decoderBudget,
     );
+
+    widget.controller?.attach(_pool);
 
     _audioFocusManager = AudioFocusManager(platform: _platform);
     _audioFocusManager.setCallbacks(
@@ -168,7 +176,17 @@ class _VideoPoolScopeState extends State<VideoPoolScope> {
   }
 
   @override
+  void didUpdateWidget(VideoPoolScope oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller?.detach();
+      widget.controller?.attach(_pool);
+    }
+  }
+
+  @override
   void dispose() {
+    widget.controller?.detach();
     _statusSubscription?.cancel();
     _playSubscription?.cancel();
     _lifecycleListener.dispose();

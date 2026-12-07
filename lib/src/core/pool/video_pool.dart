@@ -257,6 +257,12 @@ class VideoPool {
 
   // --- Last known visibility state (for resume after background) ---
   int _lastPrimaryIndex = -1;
+
+  final ValueNotifier<int> _primaryIndex = ValueNotifier<int>(-1);
+
+  /// Index of the item the pool currently treats as primary (the one that
+  /// plays), or -1 before the first visibility update.
+  ValueListenable<int> get primaryIndex => _primaryIndex;
   Map<int, double> _lastVisibilityRatios = const {};
 
   // --- Threshold state for deduplication ---
@@ -323,6 +329,7 @@ class VideoPool {
 
     // State changed — update tracking.
     _lastPrimaryIndex = primaryIndex;
+    _primaryIndex.value = primaryIndex;
     _lastPlayableIndices = currentPlayable;
     // Store reference directly — no Map.of() copy (zero GC pressure).
     _lastVisibilityRatios = visibilityRatios;
@@ -1460,6 +1467,7 @@ class VideoPool {
 
     _logger.info('Disposing pool with ${_entries.length} entries');
     reconciliationNotifier.dispose();
+    _primaryIndex.dispose();
 
     // Copy to avoid concurrent modification if emergency flush already removed some.
     final remaining = List<PoolEntry>.of(_entries);

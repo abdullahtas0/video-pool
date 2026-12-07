@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/models/playback_config.dart';
 import '../core/models/video_source.dart';
+import '../core/pool/video_pool_controller.dart';
 import 'video_card.dart';
 import 'video_pool_provider.dart';
 import 'visibility_tracker.dart';
@@ -25,6 +26,7 @@ class VideoFeedView extends StatefulWidget {
     this.scrollDirection = Axis.vertical,
     this.initialPage = 0,
     this.onPageChanged,
+    this.controller,
   });
 
   /// The list of video sources to display.
@@ -50,6 +52,10 @@ class VideoFeedView extends StatefulWidget {
   /// Called when the page changes.
   final ValueChanged<int>? onPageChanged;
 
+  /// Optional controller whose [VideoPoolController.jumpTo] scrolls this
+  /// feed.
+  final VideoPoolController? controller;
+
   @override
   State<VideoFeedView> createState() => _VideoFeedViewState();
 }
@@ -67,6 +73,7 @@ class _VideoFeedViewState extends State<VideoFeedView> {
     super.initState();
     _currentPage = widget.initialPage;
     _controller = PageController(initialPage: widget.initialPage);
+    widget.controller?.registerPager(_goTo);
 
     // Trigger initial visibility after the first frame.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -75,9 +82,33 @@ class _VideoFeedViewState extends State<VideoFeedView> {
   }
 
   @override
+  void didUpdateWidget(VideoFeedView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller?.unregisterPager(_goTo);
+      widget.controller?.registerPager(_goTo);
+    }
+  }
+
+  @override
   void dispose() {
+    widget.controller?.unregisterPager(_goTo);
     _controller.dispose();
     super.dispose();
+  }
+
+  Future<void> _goTo(int index, {bool animate = false}) async {
+    if (!_controller.hasClients || widget.sources.isEmpty) return;
+    final target = index.clamp(0, widget.sources.length - 1);
+    if (animate) {
+      await _controller.animateToPage(
+        target,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOut,
+      );
+    } else {
+      _controller.jumpToPage(target);
+    }
   }
 
   void _notifyVisibility(int pageIndex) {

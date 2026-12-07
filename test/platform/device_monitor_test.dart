@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:video_pool/src/platform/device_monitor.dart';
 import 'package:video_pool/video_pool.dart';
 
 void main() {

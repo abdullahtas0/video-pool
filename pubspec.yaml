@@ -25,10 +25,13 @@ flutter:
         pluginClass: VideoPoolPlugin
       macos:
         dartPluginClass: VideoPoolDesktopPlugin
+        fileName: src/platform/dart_plugin_registrants.dart
       windows:
         dartPluginClass: VideoPoolDesktopPlugin
+        fileName: src/platform/dart_plugin_registrants.dart
       linux:
         dartPluginClass: VideoPoolDesktopPlugin
+        fileName: src/platform/dart_plugin_registrants.dart
       web:
         pluginClass: VideoPoolWebPlugin
         fileName: src/platform/video_pool_web.dart

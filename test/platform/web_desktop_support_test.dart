@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:video_pool/src/platform/device_monitor.dart';
 import 'package:video_pool/video_pool.dart';
 
 /// A platform whose audio-focus calls throw, simulating the
