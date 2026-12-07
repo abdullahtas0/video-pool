@@ -54,6 +54,10 @@ class VideoPoolScope extends StatefulWidget {
   });
 
   /// Pool configuration.
+  ///
+  /// Changing it (or [filePreloadManager] or [decoderBudget]) replaces the
+  /// pool; the current item and a pause carry over. A new [sourceResolver]
+  /// is handed to the existing pool.
   final VideoPoolConfig config;
 
   /// Factory to create player adapter instances.
@@ -64,6 +68,7 @@ class VideoPoolScope extends StatefulWidget {
 
   /// Platform interface for audio focus and device monitoring.
   /// If null, [defaultVideoPoolPlatform] picks one for the current platform.
+  /// Read once when the scope is created.
   final VideoPoolPlatform? platform;
 
   /// Optional disk cache manager for preloading video data.
@@ -99,14 +104,7 @@ class _VideoPoolScopeState extends State<VideoPoolScope> {
 
     _platform = widget.platform ?? defaultVideoPoolPlatform();
 
-    _pool = VideoPool(
-      config: widget.config,
-      adapterFactory: widget.adapterFactory,
-      sourceResolver: widget.sourceResolver,
-      filePreloadManager: widget.filePreloadManager,
-      decoderBudget: widget.decoderBudget,
-    );
-
+    _pool = _createPool();
     widget.controller?.attach(_pool);
 
     _audioFocusManager = AudioFocusManager(platform: _platform);
@@ -118,7 +116,21 @@ class _VideoPoolScopeState extends State<VideoPoolScope> {
     _audioFocusManager.startObserving(observeLifecycle: false);
     _lifecycleListener = AppLifecycleListener(onStateChange: _onAppState);
 
-    // Ask for audio focus the first time something actually plays.
+    _listenForPlayback();
+    _startDeviceMonitoring();
+  }
+
+  VideoPool _createPool() => VideoPool(
+    config: widget.config,
+    adapterFactory: widget.adapterFactory,
+    sourceResolver: widget.sourceResolver,
+    filePreloadManager: widget.filePreloadManager,
+    decoderBudget: widget.decoderBudget,
+  );
+
+  /// Ask for audio focus the first time something actually plays.
+  void _listenForPlayback() {
+    _playSubscription?.cancel();
     _playSubscription = _pool.eventStream.listen((event) {
       if (event is LifecycleEvent &&
           event.toState == LifecycleState.playing &&
@@ -128,8 +140,38 @@ class _VideoPoolScopeState extends State<VideoPoolScope> {
         );
       }
     });
+  }
 
-    _startDeviceMonitoring();
+  /// Replaces the pool after a configuration change, carrying over the
+  /// current item and a suspension.
+  void _replacePool(VideoPoolScope oldWidget) {
+    final old = _pool;
+    final primary = old.primaryIndex.value;
+    final itemCount = old.itemCount;
+    final suspended = old.isSuspended;
+    widget.controller?.detach();
+    oldWidget.controller?.detach();
+
+    _pool = _createPool();
+    widget.controller?.attach(_pool);
+    _listenForPlayback();
+
+    final sameCache = identical(
+      oldWidget.filePreloadManager,
+      widget.filePreloadManager,
+    );
+    old
+        .dispose(disposeFilePreloadManager: !sameCache)
+        .catchError((Object _) {});
+
+    if (suspended) _pool.pauseAll();
+    if (primary >= 0) {
+      _pool.onVisibilityChanged(
+        primaryIndex: primary,
+        visibilityRatios: {primary: 1.0},
+        itemCount: itemCount,
+      );
+    }
   }
 
   Future<void> _startDeviceMonitoring() async {
@@ -178,6 +220,16 @@ class _VideoPoolScopeState extends State<VideoPoolScope> {
   @override
   void didUpdateWidget(VideoPoolScope oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final needsNewPool =
+        oldWidget.config != widget.config ||
+        !identical(oldWidget.filePreloadManager, widget.filePreloadManager) ||
+        !identical(oldWidget.decoderBudget, widget.decoderBudget);
+    if (needsNewPool) {
+      _replacePool(oldWidget);
+      return;
+    }
+    // A new resolver (often just a new closure) does not need a new pool.
+    _pool.sourceResolver = widget.sourceResolver;
     if (!identical(oldWidget.controller, widget.controller)) {
       oldWidget.controller?.detach();
       widget.controller?.attach(_pool);

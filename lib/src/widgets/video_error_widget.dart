@@ -19,6 +19,14 @@ class VideoErrorWidget extends StatelessWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      child: _content(theme, colorScheme),
+    );
+  }
+
+  Widget _content(ThemeData theme, ColorScheme colorScheme) {
     return Container(
       color: Colors.black,
       child: Center(
@@ -27,9 +35,18 @@ class VideoErrorWidget extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.error_outline, color: colorScheme.error, size: 48),
+              ExcludeSemantics(
+                child: Icon(
+                  Icons.error_outline,
+                  color: colorScheme.error,
+                  size: 48,
+                ),
+              ),
               const SizedBox(height: 16),
               Text(
+                semanticsLabel:
+                    'Video error: '
+                    '${errorMessage ?? 'Failed to load video'}',
                 errorMessage ?? 'Failed to load video',
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: Colors.white70,

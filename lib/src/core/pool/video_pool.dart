@@ -71,7 +71,7 @@ class VideoPool {
   VideoPool({
     required this.config,
     required PlayerAdapter Function(int id) adapterFactory,
-    required this._sourceResolver,
+    required this.sourceResolver,
     this._filePreloadManager,
     this._decoderBudget,
     DateTime Function()? clock,
@@ -268,7 +268,9 @@ class VideoPool {
   final Stopwatch _warmupWatch = Stopwatch()..start();
 
   /// Resolves a video index to its source.
-  final VideoSourceResolver _sourceResolver;
+  /// Maps indices to sources. Replacing it affects items the pool opens
+  /// from now on; players already showing an item keep their source.
+  VideoSourceResolver sourceResolver;
 
   /// The lifecycle orchestrator.
   final LifecycleOrchestrator _orchestrator;
@@ -896,7 +898,7 @@ class VideoPool {
   VideoSource? _resolve(int index) {
     if (!_isValidIndex(index)) return null;
     try {
-      return _sourceResolver(index);
+      return sourceResolver(index);
     } catch (e, st) {
       _logger.error('sourceResolver threw for index $index', e, st);
       _emit(
@@ -1548,7 +1550,11 @@ class VideoPool {
   /// Waits (up to [disposeStepTimeout]) for an in-flight step to observe
   /// the disposal and unwind before adapters and notifiers are torn down,
   /// so no step touches a disposed adapter or notifier.
-  Future<void> dispose() async {
+  ///
+  /// The [FilePreloadManager] given to the pool is disposed too unless
+  /// [disposeFilePreloadManager] is false (e.g. when a new pool takes it
+  /// over).
+  Future<void> dispose({bool disposeFilePreloadManager = true}) async {
     if (_disposed) return;
     _disposed = true;
 
@@ -1597,7 +1603,9 @@ class VideoPool {
       entry.disposeNotifier();
     }
 
-    await _filePreloadManager?.dispose();
+    if (disposeFilePreloadManager) {
+      await _filePreloadManager?.dispose();
+    }
 
     _logger.info('Pool disposed');
   }
