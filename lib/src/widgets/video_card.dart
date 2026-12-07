@@ -4,6 +4,7 @@ import '../core/lifecycle/lifecycle_state.dart';
 import '../core/models/playback_config.dart';
 import '../core/models/video_source.dart';
 import '../core/pool/pool_entry.dart';
+import '../core/pool/video_pool.dart';
 import 'video_error_widget.dart';
 import 'video_overlay.dart';
 import 'video_pool_provider.dart';
@@ -57,6 +58,43 @@ class VideoCard extends StatefulWidget {
 }
 
 class _VideoCardState extends State<VideoCard> {
+  VideoPool? _pool;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final pool = VideoPoolProvider.of(context);
+    if (!identical(pool, _pool)) {
+      _pool?.setPlaybackConfig(widget.index, null);
+      _pool = pool;
+    }
+    _registerPlaybackConfig();
+  }
+
+  @override
+  void didUpdateWidget(VideoCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.index != widget.index) {
+      _pool?.setPlaybackConfig(oldWidget.index, null);
+    }
+    _registerPlaybackConfig();
+  }
+
+  /// A card-level [VideoCard.playbackConfig] overrides the pool default
+  /// for this index.
+  void _registerPlaybackConfig() {
+    final cfg = widget.playbackConfig;
+    if (cfg != null) _pool?.setPlaybackConfig(widget.index, cfg);
+  }
+
+  @override
+  void dispose() {
+    if (widget.playbackConfig != null) {
+      _pool?.setPlaybackConfig(widget.index, null);
+    }
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final pool = VideoPoolProvider.of(context);

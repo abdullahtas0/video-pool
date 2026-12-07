@@ -14,6 +14,7 @@ import '../lifecycle/lifecycle_policy.dart';
 import '../lifecycle/lifecycle_state.dart';
 import '../memory/memory_manager.dart';
 import '../memory/memory_pressure_level.dart';
+import '../models/playback_config.dart';
 import '../models/thermal_status.dart';
 import '../models/video_source.dart';
 import '../prediction/predictive_scroll_engine.dart';
@@ -294,11 +295,24 @@ class VideoPool {
       }
     }
 
+    // Hysteresis on the primary's visibility: it starts playing at
+    // visibilityPlayThreshold and pauses only below
+    // visibilityPauseThreshold. A primary without a ratio counts as visible.
+    final primaryRatio = visibilityRatios[primaryIndex] ?? 1.0;
+    final wasVisible = primaryIndex == _lastPrimaryIndex && _primaryVisible;
+    final primaryVisible = primaryRatio >= config.visibilityPlayThreshold
+        ? true
+        : primaryRatio < config.visibilityPauseThreshold
+        ? false
+        : wasVisible || primaryIndex != _lastPrimaryIndex;
+
     // Skip reconciliation if nothing meaningful changed.
     if (primaryIndex == _lastPrimaryIndex &&
+        primaryVisible == _primaryVisible &&
         setEquals(_lastPlayableIndices, currentPlayable)) {
       return;
     }
+    _primaryVisible = primaryVisible;
 
     // State changed — update tracking.
     _lastPrimaryIndex = primaryIndex;
@@ -341,6 +355,10 @@ class VideoPool {
 
   bool _isValidIndex(int index) =>
       index >= 0 && (itemCount == null || index < itemCount!);
+
+  /// Whether the primary is visible enough to play (see
+  /// [VideoPoolConfig.visibilityPauseThreshold]).
+  bool _primaryVisible = true;
 
   /// Whether playback is suspended by [pauseAll] (background, audio focus
   /// loss, or the app). Reconciliation still prepares entries while
@@ -652,12 +670,21 @@ class VideoPool {
       _logger.warning('No idle entry available for preload of index $index');
       return;
     }
+    // A source with a known resolution may need more memory than the idle
+    // player currently holds; skip the preload if that breaks the budget.
+    final needed =
+        (source.estimatedMemoryBytes ?? 0) -
+        idleEntry.adapter.estimatedMemoryBytes;
+    if (needed > 0 && _memoryManager.wouldExceedBudget(needed)) {
+      _logger.info('Skipping preload of $index: memory budget');
+      return;
+    }
     _cacheMisses++;
     if (!await _assignEntry(idleEntry, index, source)) return;
     if (!_preloadCurrent(token) || idleEntry.assignedIndex != index) return;
     _setState(idleEntry, LifecycleState.preparing);
     try {
-      await idleEntry.adapter.prepare();
+      await _prepare(idleEntry);
       if (_disposed) return;
       if (idleEntry.assignedIndex == index &&
           idleEntry.lifecycleState == LifecycleState.preparing) {
@@ -665,7 +692,12 @@ class VideoPool {
       }
     } catch (e, st) {
       _logger.error('Preload failed for index $index', e, st);
-      _fail(idleEntry, index, 'PREPARE_FAILED', e);
+      _fail(
+        idleEntry,
+        index,
+        e is TimeoutException ? 'PREPARE_TIMEOUT' : 'PREPARE_FAILED',
+        e,
+      );
     }
   }
 
@@ -688,16 +720,32 @@ class VideoPool {
       if (_disposed || entry.assignedIndex != index) return;
       _setState(entry, LifecycleState.preparing);
       try {
-        await entry.adapter.prepare();
+        await _prepare(entry);
       } catch (e, st) {
         _logger.error('Prepare failed for index $index', e, st);
-        _fail(entry, index, 'PREPARE_FAILED', e);
+        _fail(
+          entry,
+          index,
+          e is TimeoutException ? 'PREPARE_TIMEOUT' : 'PREPARE_FAILED',
+          e,
+        );
         return;
       }
       if (_disposed || entry.assignedIndex != index) return;
     }
-    if (_suspended) {
-      // Suspended (background / focus loss): keep the frame, don't play.
+    if (_suspended || !_primaryVisible) {
+      // Suspended (background / focus loss) or scrolled mostly out of
+      // view: keep the frame, don't play.
+      if (entry.lifecycleState == LifecycleState.playing ||
+          entry.lifecycleState == LifecycleState.buffering) {
+        try {
+          await entry.adapter.pause();
+        } catch (e, st) {
+          _logger.error('Pause failed for index $index', e, st);
+        }
+        _setState(entry, LifecycleState.paused);
+        return;
+      }
       if (entry.lifecycleState == LifecycleState.preparing) {
         _setState(entry, LifecycleState.ready);
       }
@@ -709,7 +757,7 @@ class VideoPool {
       // been muted earlier — either when it was demoted to a preload slot
       // or released. Without this, scrolling back to an already-loaded
       // video would replay it silently.
-      await entry.adapter.setVolume(1.0);
+      await entry.adapter.setVolume(_volumeFor(index));
       if (_disposed) return;
       await entry.adapter.play();
     } catch (e, st) {
@@ -717,6 +765,11 @@ class VideoPool {
       _fail(entry, index, 'PLAY_FAILED', e);
     }
   }
+
+  /// Prepare [entry], failing with a [TimeoutException] after
+  /// [VideoPoolConfig.preloadTimeout].
+  Future<void> _prepare(PoolEntry entry) =>
+      entry.adapter.prepare().timeout(config.preloadTimeout);
 
   /// Resolve [index] to a source, treating resolver exceptions as "no
   /// source" (reported as an [ErrorEvent]).
@@ -802,6 +855,8 @@ class VideoPool {
       sw.stop();
       if (_disposed) return false;
       _swapCount++;
+      await _applyPlaybackConfig(entry, index);
+      if (_disposed) return false;
       _emit(
         SwapEvent(
           entryId: entry.id,
@@ -913,6 +968,84 @@ class VideoPool {
     return _activeReconciliation ?? step;
   }
 
+  // ─────────────────────────── Playback config ───────────────────────────
+
+  /// Per-index overrides registered by [VideoCard.playbackConfig].
+  final Map<int, PlaybackConfig> _playbackOverrides = {};
+
+  bool _muted = false;
+
+  /// Whether all players are muted by [setMuted].
+  bool get isMuted => _muted;
+
+  /// The playback configuration in effect for [index]: a card-level
+  /// override when one is registered, else
+  /// [VideoPoolConfig.defaultPlaybackConfig].
+  PlaybackConfig playbackConfigFor(int index) =>
+      _playbackOverrides[index] ?? config.defaultPlaybackConfig;
+
+  /// Register (or clear, with `null`) a playback configuration override for
+  /// [index]. Applied immediately when that index already has a player.
+  void setPlaybackConfig(int index, PlaybackConfig? playbackConfig) {
+    if (_disposed) return;
+    final previous = _playbackOverrides[index];
+    if (playbackConfig == null) {
+      if (_playbackOverrides.remove(index) == null) return;
+    } else {
+      if (previous == playbackConfig) return;
+      _playbackOverrides[index] = playbackConfig;
+    }
+    final entry = _getEntryForIndex(index);
+    if (entry != null) {
+      _enqueue('applyPlaybackConfig', () => _applyPlaybackConfig(entry, index));
+    }
+  }
+
+  /// Mute or unmute every player. Overrides [PlaybackConfig.volume] while
+  /// muted; the configured volume returns on unmute.
+  Future<void> setMuted(bool muted) {
+    if (_disposed || _muted == muted) return Future<void>.value();
+    _muted = muted;
+    return _enqueue('setMuted', () async {
+      for (final entry in List<PoolEntry>.of(_entries)) {
+        final index = entry.assignedIndex;
+        if (index == null) continue;
+        final state = entry.lifecycleState;
+        if (state != LifecycleState.playing &&
+            state != LifecycleState.buffering) {
+          continue;
+        }
+        try {
+          await entry.adapter.setVolume(_volumeFor(index));
+        } catch (e, st) {
+          _logger.error('setVolume failed for ${entry.id}', e, st);
+        }
+      }
+    });
+  }
+
+  double _volumeFor(int index) {
+    final cfg = playbackConfigFor(index);
+    return (_muted || cfg.mute) ? 0.0 : cfg.volume;
+  }
+
+  /// Apply looping and speed (and, when playing, volume) for [index].
+  Future<void> _applyPlaybackConfig(PoolEntry entry, int index) async {
+    if (_disposed || entry.assignedIndex != index) return;
+    final cfg = playbackConfigFor(index);
+    try {
+      await entry.adapter.setLooping(cfg.loop);
+      await entry.adapter.setSpeed(cfg.speed);
+      final state = entry.lifecycleState;
+      if (state == LifecycleState.playing ||
+          state == LifecycleState.buffering) {
+        await entry.adapter.setVolume(_volumeFor(index));
+      }
+    } catch (e, st) {
+      _logger.error('Applying playback config failed for $index', e, st);
+    }
+  }
+
   /// Get the [PoolEntry] assigned to a specific [index], if any.
   PoolEntry? getEntryForIndex(int index) => _getEntryForIndex(index);
 
@@ -946,20 +1079,21 @@ class VideoPool {
     if (state == LifecycleState.playing) {
       try {
         await entry.adapter.pause();
-        entry.lifecycleNotifier.value = LifecycleState.paused;
+        _setState(entry, LifecycleState.paused);
       } catch (e, st) {
         _logger.error('Pause failed for index $index', e, st);
       }
     } else if (state == LifecycleState.paused ||
         state == LifecycleState.ready) {
       try {
-        // Restore full volume in case this entry was muted while paused.
-        await entry.adapter.setVolume(1.0);
+        // Restore the configured volume in case this entry was muted while
+        // paused.
+        await entry.adapter.setVolume(_volumeFor(index));
         await entry.adapter.play();
-        entry.lifecycleNotifier.value = LifecycleState.playing;
+        _setState(entry, LifecycleState.playing);
       } catch (e, st) {
         _logger.error('Play failed for index $index', e, st);
-        entry.lifecycleNotifier.value = LifecycleState.error;
+        _fail(entry, index, 'PLAY_FAILED', e);
       }
     }
   }
@@ -1083,6 +1217,9 @@ class VideoPool {
     );
 
     _memoryManager.scaleBudget(memoryPressure);
+    if (_memoryManager.wouldExceedBudget(0)) {
+      _enqueue('enforceMemoryBudget', _enforceMemoryBudget);
+    }
 
     if (memoryPressure == MemoryPressureLevel.terminal) {
       // Don't flush within the first 5 seconds of pool creation.
@@ -1110,6 +1247,45 @@ class VideoPool {
     );
   }
 
+  /// Dispose idle players until the estimated memory use fits the
+  /// (pressure-scaled) [VideoPoolConfig.memoryBudgetBytes]. Assigned
+  /// players and the last remaining player are kept.
+  Future<void> _enforceMemoryBudget() async {
+    final excess =
+        _memoryManager.currentUsageBytes - _memoryManager.effectiveBudgetBytes;
+    if (excess <= 0) return;
+    final candidates = _memoryManager.getEvictionCandidates(excess);
+    var disposed = 0;
+    for (final entry in candidates) {
+      if (_disposed || _entries.length <= 1) break;
+      if (!entry.isIdle || !_entries.contains(entry)) continue;
+      _entries.remove(entry);
+      _memoryManager.untrack(entry.id);
+      _unwatchAdapter(entry);
+      try {
+        await entry.adapter.dispose();
+      } catch (e, st) {
+        _logger.error('Budget dispose failed for ${entry.id}', e, st);
+      }
+      entry.disposeNotifier();
+      _disposeCount++;
+      disposed++;
+    }
+    if (disposed > 0) {
+      _logger.info('Memory budget: disposed $disposed idle player(s)');
+      if (_decoderBudget != null) {
+        _decoderBudget.releaseTokens(_poolId, disposed);
+        _grantedTokens = (_grantedTokens - disposed).clamp(0, 10);
+      }
+    }
+  }
+
+  /// Memory estimate for one more player.
+  int get _perPlayerEstimate {
+    if (_entries.isEmpty) return 1920 * 1080 * 4 * 3;
+    return _memoryManager.currentUsageBytes ~/ _entries.length;
+  }
+
   /// Attempt to recover pool entries after emergency flush.
   ///
   /// Creates new adapters to fill the pool back to [config.maxConcurrent]
@@ -1129,6 +1305,12 @@ class VideoPool {
     _logger.info('Recovering $toRecover pool entries after pressure relief');
 
     for (var i = 0; i < toRecover; i++) {
+      // Never recover past the memory budget.
+      if (_entries.isNotEmpty &&
+          _memoryManager.wouldExceedBudget(_perPlayerEstimate)) {
+        _logger.info('Recovery stopped at the memory budget');
+        break;
+      }
       final id = _nextEntryId++;
       final adapter = _adapterFactory(id);
       final entry = PoolEntry(id: id, adapter: adapter);
