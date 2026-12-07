@@ -151,7 +151,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(order, contains('preload-prepare-end'));
     await pool.dispose();
-  }, skip: 'G10 ile düzelecek');
+  });
 
   test('B4 dispose during an in-flight reconcile is safe', () async {
     final gate = Completer<void>();

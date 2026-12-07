@@ -178,4 +178,69 @@ void main() {
       await pool.dispose();
     },
   );
+
+  test(
+    'rapid scrolls only prepare the neighbours of the last target',
+    () async {
+      final prepared = <String>[];
+      final gates = <Completer<void>>[];
+      late VideoPool pool;
+      final swappedTo = <MockPlayerAdapter, VideoSource>{};
+      pool = VideoPool(
+        config: const VideoPoolConfig(maxConcurrent: 6, preloadCount: 2),
+        adapterFactory: (_) {
+          late MockPlayerAdapter a;
+          a = mk(
+            onPrepare: () async {
+              final url = swappedTo[a]!.url;
+              final idx = int.parse(
+                RegExp(r'v(\d+)').firstMatch(url)!.group(1)!,
+              );
+              if (idx != pool.getEntryForIndex(idx)?.assignedIndex) return;
+              prepared.add('v$idx');
+              // Neighbours are slow; primaries are fast.
+              if (![0, 5, 9].contains(idx)) {
+                final gate = Completer<void>();
+                gates.add(gate);
+                await gate.future;
+              }
+            },
+          );
+          when(() => a.swapSource(any())).thenAnswer((inv) async {
+            swappedTo[a] = inv.positionalArguments.first as VideoSource;
+          });
+          return a;
+        },
+        sourceResolver: (i) => videos[i],
+      );
+      pool.itemCount = 10;
+
+      pool.onVisibilityChanged(primaryIndex: 0, visibilityRatios: {0: 1.0});
+      await settle();
+      pool.onVisibilityChanged(primaryIndex: 5, visibilityRatios: {5: 1.0});
+      await settle();
+      pool.onVisibilityChanged(primaryIndex: 9, visibilityRatios: {9: 1.0});
+      await settle();
+      for (final g in gates) {
+        if (!g.isCompleted) g.complete();
+      }
+      await settle();
+      for (final g in gates) {
+        if (!g.isCompleted) g.complete();
+      }
+      await settle();
+
+      // Each superseded target got at most its first neighbour started
+      // before being cancelled; the last target's neighbours all ran.
+      final neighboursOf0 = prepared.where((v) => v == 'v1' || v == 'v2');
+      final neighboursOf5 = prepared.where(
+        (v) => const ['v3', 'v4', 'v6'].contains(v),
+      );
+      expect(neighboursOf0.length, lessThanOrEqualTo(1), reason: '$prepared');
+      expect(neighboursOf5.length, lessThanOrEqualTo(1), reason: '$prepared');
+      expect(prepared, containsAll(['v8', 'v7']), reason: '$prepared');
+      expect(pool.getEntryForIndex(9)!.lifecycleState, LifecycleState.playing);
+      await pool.dispose();
+    },
+  );
 }

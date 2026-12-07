@@ -555,13 +555,20 @@ class VideoPool {
       if (entry != null) await _releaseEntry(entry);
     }
 
-    // 4b: Preload adjacent slots.
+    // Any neighbour preparation from an earlier step is now stale.
+    final token = _preloadToken = Object();
+
+    // 4b: Demote previously playing entries that are now only preloaded,
+    // before the primary starts, so two videos never play at once.
     for (final index in plan.toPreload) {
       if (_disposed) return;
-      await _preloadIndex(index);
+      final entry = _getEntryForIndex(index);
+      if (entry != null && entry.lifecycleState == LifecycleState.playing) {
+        await _demote(entry);
+      }
     }
 
-    // 4c: Play the primary index.
+    // 4c: Play the primary index first — it must not wait for neighbours.
     for (final index in plan.toPlay) {
       if (_disposed) return;
       await _playIndex(index);
@@ -584,31 +591,56 @@ class VideoPool {
     // Notify widgets that reconciliation is complete so they can rebuild
     // and pick up newly assigned entries.
     reconciliationNotifier.value++;
+
+    // 4e: Prepare neighbours in the background. A newer step replaces
+    // [_preloadToken], which stops this loop before its next neighbour.
+    final neighbours = plan.toPreload.toList(growable: false);
+    if (neighbours.isNotEmpty) {
+      unawaited(_preloadNeighbours(neighbours, token));
+    }
+  }
+
+  /// Token of the current background neighbour preparation.
+  Object? _preloadToken;
+
+  /// Whether background preparation for [token] should continue.
+  bool _preloadCurrent(Object token) =>
+      !_disposed && identical(token, _preloadToken);
+
+  Future<void> _preloadNeighbours(List<int> indices, Object token) async {
+    for (final index in indices) {
+      if (!_preloadCurrent(token)) return;
+      try {
+        await _preloadIndex(index, token);
+      } catch (e, st) {
+        _logger.error('Background preload failed for index $index', e, st);
+      }
+    }
+    if (_preloadCurrent(token)) reconciliationNotifier.value++;
+  }
+
+  /// Pause an entry that was playing but is now only a preloaded neighbour.
+  Future<void> _demote(PoolEntry entry) async {
+    _logger.debug('Pausing preloaded entry ${entry.id} (was playing)');
+    try {
+      await entry.adapter.setVolume(0);
+      await entry.adapter.pause();
+    } catch (e, st) {
+      _logger.error('Pause preloaded entry failed for ${entry.id}', e, st);
+    }
+    _setState(entry, LifecycleState.paused);
   }
 
   /// Assign and prepare an entry for [index] without playing it.
-  Future<void> _preloadIndex(int index) async {
+  ///
+  /// Stops early when [token] is superseded by a newer step.
+  Future<void> _preloadIndex(int index, Object token) async {
     final existingEntry = _getEntryForIndex(index);
     if (existingEntry != null) {
       // Already assigned — cache hit.
       _cacheHits++;
-      // Safety: if this entry was previously playing but is now only
-      // preloaded (not primary), pause it to prevent audio overlap.
       if (existingEntry.lifecycleState == LifecycleState.playing) {
-        _logger.debug(
-          'Pausing preloaded entry ${existingEntry.id} (was playing)',
-        );
-        try {
-          await existingEntry.adapter.setVolume(0);
-          await existingEntry.adapter.pause();
-        } catch (e, st) {
-          _logger.error(
-            'Pause preloaded entry failed for ${existingEntry.id}',
-            e,
-            st,
-          );
-        }
-        _setState(existingEntry, LifecycleState.paused);
+        await _demote(existingEntry);
       }
       return;
     }
@@ -622,12 +654,13 @@ class VideoPool {
     }
     _cacheMisses++;
     if (!await _assignEntry(idleEntry, index, source)) return;
-    if (_disposed || idleEntry.assignedIndex != index) return;
+    if (!_preloadCurrent(token) || idleEntry.assignedIndex != index) return;
     _setState(idleEntry, LifecycleState.preparing);
     try {
       await idleEntry.adapter.prepare();
       if (_disposed) return;
-      if (idleEntry.assignedIndex == index) {
+      if (idleEntry.assignedIndex == index &&
+          idleEntry.lifecycleState == LifecycleState.preparing) {
         _setState(idleEntry, LifecycleState.ready);
       }
     } catch (e, st) {
