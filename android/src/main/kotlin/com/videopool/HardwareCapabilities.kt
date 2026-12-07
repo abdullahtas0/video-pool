@@ -22,18 +22,53 @@ class HardwareCapabilities {
 
         /// Estimates the number of concurrent hardware video decoders.
         ///
-        /// Uses the device memory class as a heuristic: more memory generally
-        /// means the SoC can sustain more simultaneous decode sessions.
+        /// Asks the hardware H.264 decoders how many instances they support
+        /// (`CodecCapabilities.getMaxSupportedInstances`) and caps that with a
+        /// memory-class heuristic, since the codec figure is an upper bound
+        /// that ignores RAM. Falls back to the heuristic alone when no codec
+        /// reports a figure.
         private fun getMaxHardwareDecoders(context: Context): Int {
             val activityManager =
                 context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             val memoryClass = activityManager?.memoryClass ?: 128
+            return decoderLimit(reportedDecoderInstances(), memoryClass)
+        }
 
-            return when {
+        /// Combines the codec-reported instance count with the memory class.
+        internal fun decoderLimit(reportedInstances: Int?, memoryClass: Int): Int {
+            val byMemory = when {
                 memoryClass >= 512 -> 6
                 memoryClass >= 256 -> 4
                 memoryClass >= 128 -> 3
                 else -> 2
+            }
+            if (reportedInstances == null || reportedInstances <= 0) return byMemory
+            return minOf(reportedInstances, byMemory).coerceAtLeast(1)
+        }
+
+        /// Highest `maxSupportedInstances` among hardware AVC decoders, or
+        /// null if none reports one.
+        private fun reportedDecoderInstances(): Int? {
+            return try {
+                var best: Int? = null
+                val codecList = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+                for (info in codecList.codecInfos) {
+                    if (info.isEncoder || !isHardware(info)) continue
+                    if (!info.supportedTypes.any { it.equals("video/avc", true) }) continue
+                    val instances = info.getCapabilitiesForType("video/avc").maxSupportedInstances
+                    if (instances > 0 && (best == null || instances > best)) best = instances
+                }
+                best
+            } catch (e: Exception) {
+                null
+            }
+        }
+
+        private fun isHardware(info: MediaCodecInfo): Boolean {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                info.isHardwareAccelerated
+            } else {
+                !info.name.startsWith("OMX.google.") && !info.name.startsWith("c2.android.")
             }
         }
 

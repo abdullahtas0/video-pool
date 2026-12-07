@@ -46,9 +46,14 @@ class AudioFocusManager with WidgetsBindingObserver {
   ///
   /// On iOS this configures AVAudioSession for playback.
   /// On Android this calls AudioManager.requestAudioFocus.
-  Future<void> requestFocus() async {
+  ///
+  /// [iosCategory] selects the `AVAudioSession` category on iOS.
+  Future<void> requestFocus({
+    IosAudioCategory iosCategory = IosAudioCategory.playback,
+  }) async {
     if (_disposed) return;
     try {
+      _platform.setIosAudioCategory(iosCategory);
       _hasFocus = await _platform.requestAudioFocus();
     } catch (_) {
       // No audio-focus implementation on this platform (web/desktop).

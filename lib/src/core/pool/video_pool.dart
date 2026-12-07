@@ -248,6 +248,13 @@ class VideoPool {
   ThermalLevel _thermalLevel = ThermalLevel.nominal;
   MemoryPressureLevel _memoryPressure = MemoryPressureLevel.normal;
 
+  /// Whether any device status has been received yet. The first one is
+  /// always reported; later ones only when thermal or memory level changes.
+  bool _hasDeviceStatus = false;
+
+  /// Whether the current terminal-pressure episode has already been flushed.
+  bool _terminalFlushed = false;
+
   // --- Last known visibility state (for resume after background) ---
   int _lastPrimaryIndex = -1;
   Map<int, double> _lastVisibilityRatios = const {};
@@ -1199,29 +1206,43 @@ class VideoPool {
     required MemoryPressureLevel memoryPressure,
   }) {
     if (_disposed) return;
+    final changed =
+        !_hasDeviceStatus ||
+        thermalLevel != _thermalLevel ||
+        memoryPressure != _memoryPressure;
+    // Native monitors report every couple of seconds; only a change is
+    // reported as a ThrottleEvent. Repeats still let the pool recover
+    // entries (e.g. after the decoder budget grows back) and run a terminal
+    // flush that was deferred during warm-up.
+    _hasDeviceStatus = true;
     _thermalLevel = thermalLevel;
     _memoryPressure = memoryPressure;
+    if (memoryPressure != MemoryPressureLevel.terminal) {
+      _terminalFlushed = false;
+    }
 
-    _emit(
-      ThrottleEvent(
-        thermalLevel: thermalLevel,
-        memoryPressure: memoryPressure,
-        effectiveMaxConcurrent: _orchestrator
-            .computeEffectiveLimits(
-              config: config,
-              thermalLevel: thermalLevel,
-              memoryPressure: memoryPressure,
-            )
-            .maxConcurrent,
-      ),
-    );
+    if (changed) {
+      _emit(
+        ThrottleEvent(
+          thermalLevel: thermalLevel,
+          memoryPressure: memoryPressure,
+          effectiveMaxConcurrent: _orchestrator
+              .computeEffectiveLimits(
+                config: config,
+                thermalLevel: thermalLevel,
+                memoryPressure: memoryPressure,
+              )
+              .maxConcurrent,
+        ),
+      );
+    }
 
     _memoryManager.scaleBudget(memoryPressure);
     if (_memoryManager.wouldExceedBudget(0)) {
       _enqueue('enforceMemoryBudget', _enforceMemoryBudget);
     }
 
-    if (memoryPressure == MemoryPressureLevel.terminal) {
+    if (memoryPressure == MemoryPressureLevel.terminal && !_terminalFlushed) {
       // Don't flush within the first 5 seconds of pool creation.
       // Some devices (e.g. MIUI on Redmi) aggressively report terminal
       // memory pressure on launch, which would destroy all entries before
@@ -1232,6 +1253,7 @@ class VideoPool {
       }
       // Serialize emergency flush through the reconciliation chain to
       // prevent concurrent modification of entries.
+      _terminalFlushed = true;
       _enqueue('emergencyFlush', _emergencyFlush);
     }
 
@@ -1242,9 +1264,11 @@ class VideoPool {
       _tryRecoverEntries();
     }
 
-    _logger.info(
-      'Device status: thermal=$thermalLevel, memory=$memoryPressure',
-    );
+    if (changed) {
+      _logger.info(
+        'Device status: thermal=$thermalLevel, memory=$memoryPressure',
+      );
+    }
   }
 
   /// Dispose idle players until the estimated memory use fits the

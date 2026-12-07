@@ -115,7 +115,9 @@ class _VideoPoolScopeState extends State<VideoPoolScope> {
       if (event is LifecycleEvent &&
           event.toState == LifecycleState.playing &&
           !_audioFocusManager.hasFocus) {
-        _audioFocusManager.requestFocus();
+        _audioFocusManager.requestFocus(
+          iosCategory: widget.config.iosAudioCategory,
+        );
       }
     });
 

@@ -9,7 +9,22 @@ class DeviceMonitor: NSObject, FlutterStreamHandler {
     private var eventSink: FlutterEventSink?
     private var thermalObserver: NSObjectProtocol?
     private var lowPowerObserver: NSObjectProtocol?
+    private var memoryWarningObserver: NSObjectProtocol?
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
     private var statusTimer: Timer?
+
+    /// Whether monitoring is active. `startMonitoring` is idempotent.
+    private(set) var isMonitoring = false
+
+    /// Whether this monitor turned battery monitoring on (and so may turn it
+    /// off again without breaking other code in the app that relies on it).
+    private(set) var enabledBatteryMonitoring = false
+
+    /// Last memory pressure reported by the system (0 normal, 1 warning,
+    /// 2 critical) and when it was reported. Decays after `pressureDecay`.
+    private var memoryPressureLevel = 0
+    private var memoryPressureAt = Date.distantPast
+    private let pressureDecay: TimeInterval = 30
 
     /// Interval between periodic status updates (seconds).
     private let updateInterval: TimeInterval = 2.0
@@ -31,8 +46,14 @@ class DeviceMonitor: NSObject, FlutterStreamHandler {
     // MARK: - Monitoring
 
     func startMonitoring() {
-        // Enable battery monitoring
-        UIDevice.current.isBatteryMonitoringEnabled = true
+        guard !isMonitoring else { return }
+        isMonitoring = true
+
+        // Enable battery monitoring only if nobody else already did.
+        if !UIDevice.current.isBatteryMonitoringEnabled {
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            enabledBatteryMonitoring = true
+        }
 
         // Observe thermal state changes
         thermalObserver = NotificationCenter.default.addObserver(
@@ -52,6 +73,34 @@ class DeviceMonitor: NSObject, FlutterStreamHandler {
             self?.sendStatusUpdate()
         }
 
+        // System memory pressure, as reported by the kernel.
+        let source = DispatchSource.makeMemoryPressureSource(
+            eventMask: [.normal, .warning, .critical],
+            queue: .main
+        )
+        source.setEventHandler { [weak self, weak source] in
+            guard let self = self, let event = source?.data else { return }
+            if event.contains(.critical) {
+                self.recordPressure(2)
+            } else if event.contains(.warning) {
+                self.recordPressure(1)
+            } else {
+                self.memoryPressureLevel = 0
+            }
+            self.sendStatusUpdate()
+        }
+        source.resume()
+        memoryPressureSource = source
+
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.recordPressure(2)
+            self?.sendStatusUpdate()
+        }
+
         // Periodic timer for memory and battery updates
         statusTimer = Timer.scheduledTimer(withTimeInterval: updateInterval, repeats: true) { [weak self] _ in
             self?.sendStatusUpdate()
@@ -62,20 +111,41 @@ class DeviceMonitor: NSObject, FlutterStreamHandler {
     }
 
     func stopMonitoring() {
+        guard isMonitoring else { return }
+        isMonitoring = false
+
         statusTimer?.invalidate()
         statusTimer = nil
 
-        if let observer = thermalObserver {
-            NotificationCenter.default.removeObserver(observer)
-            thermalObserver = nil
-        }
+        memoryPressureSource?.cancel()
+        memoryPressureSource = nil
 
-        if let observer = lowPowerObserver {
-            NotificationCenter.default.removeObserver(observer)
-            lowPowerObserver = nil
+        for observer in [thermalObserver, lowPowerObserver, memoryWarningObserver] {
+            if let observer = observer {
+                NotificationCenter.default.removeObserver(observer)
+            }
         }
+        thermalObserver = nil
+        lowPowerObserver = nil
+        memoryWarningObserver = nil
 
-        UIDevice.current.isBatteryMonitoringEnabled = false
+        if enabledBatteryMonitoring {
+            UIDevice.current.isBatteryMonitoringEnabled = false
+            enabledBatteryMonitoring = false
+        }
+    }
+
+    private func recordPressure(_ level: Int) {
+        memoryPressureLevel = max(currentPressure(), level)
+        memoryPressureAt = Date()
+    }
+
+    private func currentPressure() -> Int {
+        if memoryPressureLevel > 0 &&
+            Date().timeIntervalSince(memoryPressureAt) >= pressureDecay {
+            memoryPressureLevel = 0
+        }
+        return memoryPressureLevel
     }
 
     // MARK: - Status
@@ -120,24 +190,12 @@ class DeviceMonitor: NSObject, FlutterStreamHandler {
         return Int(os_proc_available_memory())
     }
 
-    /// Categorizes current memory pressure into MemoryPressureLevel index.
-    /// 0 = normal, 1 = warning, 2 = critical, 3 = terminal
+    /// Current memory pressure as a MemoryPressureLevel index
+    /// (0 = normal, 1 = warning, 2 = critical), from the system's memory
+    /// pressure source and memory warnings; decays to normal after 30 s
+    /// without a new signal.
     private func mapMemoryPressure() -> Int {
-        let available = os_proc_available_memory()
-        let total = ProcessInfo.processInfo.physicalMemory
-
-        // Calculate percentage of memory still available
-        let ratio = Double(available) / Double(total)
-
-        if ratio > 0.25 {
-            return 0 // normal
-        } else if ratio > 0.15 {
-            return 1 // warning
-        } else if ratio > 0.08 {
-            return 2 // critical
-        } else {
-            return 3 // terminal
-        }
+        return currentPressure()
     }
 
     // MARK: - Battery

@@ -45,6 +45,11 @@ class NoOpVideoPoolPlatform implements VideoPoolPlatform {
   Stream<DeviceStatus> get statusStream => const Stream<DeviceStatus>.empty();
 
   @override
+  void setIosAudioCategory(IosAudioCategory category) {
+    // No audio session on this platform.
+  }
+
+  @override
   Future<bool> requestAudioFocus() async {
     // No system audio session to manage; treat focus as always granted so
     // playback proceeds normally.

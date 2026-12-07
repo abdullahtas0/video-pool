@@ -48,12 +48,16 @@ void main() {
 
   Future<VideoPool> pumpScope(
     WidgetTester tester,
-    VideoPoolPlatform platform,
-  ) async {
+    VideoPoolPlatform platform, {
+    VideoPoolConfig config = const VideoPoolConfig(
+      maxConcurrent: 2,
+      preloadCount: 1,
+    ),
+  }) async {
     late VideoPool pool;
     await tester.pumpWidget(
       VideoPoolScope(
-        config: const VideoPoolConfig(maxConcurrent: 2, preloadCount: 1),
+        config: config,
         adapterFactory: (_) => mk(),
         sourceResolver: (i) => videos[i],
         platform: platform,
@@ -144,6 +148,49 @@ void main() {
     expect(events.whereType<ThrottleEvent>(), isNotEmpty);
     // ignore: unawaited_futures
     sub.cancel();
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('repeated identical device status emits one ThrottleEvent', (
+    tester,
+  ) async {
+    final platform = MockDeviceMonitor();
+    final pool = await pumpScope(tester, platform);
+    final events = <PoolEvent>[];
+    final sub = pool.eventStream.listen(events.add);
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 5; i++) {
+      platform.emitSimpleStatus(thermalLevel: ThermalLevel.serious);
+      await tester.pumpAndSettle();
+    }
+    expect(events.whereType<ThrottleEvent>(), hasLength(1));
+    platform.emitSimpleStatus(thermalLevel: ThermalLevel.nominal);
+    await tester.pumpAndSettle();
+    expect(events.whereType<ThrottleEvent>(), hasLength(2));
+    // ignore: unawaited_futures
+    sub.cancel();
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('iOS audio category from the config reaches the platform', (
+    tester,
+  ) async {
+    final platform = _FocusCountingMonitor();
+    final pool = await pumpScope(
+      tester,
+      platform,
+      config: const VideoPoolConfig(
+        maxConcurrent: 2,
+        preloadCount: 1,
+        iosAudioCategory: IosAudioCategory.ambient,
+      ),
+    );
+    pool.onVisibilityChanged(primaryIndex: 0, visibilityRatios: {0: 1.0});
+    await tester.pumpAndSettle();
+    expect(platform.focusRequests, 1);
+    expect(platform.iosAudioCategory, IosAudioCategory.ambient);
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
   });
