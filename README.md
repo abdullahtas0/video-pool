@@ -268,9 +268,13 @@ choose the playback backend:
 | `MediaKitAdapter` (default) | [media_kit](https://pub.dev/packages/media_kit) | Reuses the decoder pipeline via `swapSource` — lowest-latency transitions. HLS fast-start tuning built in. |
 | `VideoPlayerAdapter` | [video_player](https://pub.dev/packages/video_player) | Uses the standard `video_player` interface, so you can swap in any compatible backend — e.g. [`fvp`](https://pub.dev/packages/fvp) (libmpv), ExoPlayer, or AVPlayer. |
 
-Pick the adapter in `adapterFactory`:
+Pick the adapter in `adapterFactory`. `VideoPlayerAdapter` lives in its own
+library, so apps that only use media_kit never import it:
 
 ```dart
+import 'package:video_pool/video_pool.dart';
+import 'package:video_pool/video_pool_video_player.dart';
+
 VideoPoolScope(
   config: const VideoPoolConfig(maxConcurrent: 3, preloadCount: 1),
   adapterFactory: (_) => VideoPlayerAdapter(), // instead of MediaKitAdapter()

@@ -123,6 +123,29 @@ void main() {
     });
   });
 
+  group('VideoPlayerAdapter.defaultControllerFactory', () {
+    test('maps each source type to the matching controller', () {
+      final network = VideoPlayerAdapter.defaultControllerFactory(
+        const VideoSource(
+          url: 'https://example.com/a.mp4',
+          headers: {'Authorization': 'x'},
+        ),
+      );
+      expect(network.dataSourceType, DataSourceType.network);
+      expect(network.httpHeaders, {'Authorization': 'x'});
+
+      final file = VideoPlayerAdapter.defaultControllerFactory(
+        const VideoSource(url: '/tmp/a.mp4', type: VideoSourceType.file),
+      );
+      expect(file.dataSourceType, DataSourceType.file);
+
+      final asset = VideoPlayerAdapter.defaultControllerFactory(
+        const VideoSource(url: 'assets/a.mp4', type: VideoSourceType.asset),
+      );
+      expect(asset.dataSourceType, DataSourceType.asset);
+    });
+  });
+
   group('VideoPlayerAdapter misc', () {
     test('estimatedMemoryBytes derives from the video size', () async {
       fake.initializedSize = const Size(1920, 1080);

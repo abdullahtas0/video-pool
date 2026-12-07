@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 import 'package:video_pool/video_pool.dart';
+import 'package:video_pool/video_pool_video_player.dart';
 
 import '../core/adapter/fake_video_player_platform.dart';
 
