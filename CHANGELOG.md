@@ -2,6 +2,96 @@
 
 All notable changes to this project will be documented in this file.
 
+## 1.0.0
+
+First stable release. See [MIGRATION.md](MIGRATION.md) for upgrading from 0.6.
+
+### Breaking
+- **Minimum SDK is Flutter 3.47 / Dart 3.13.** The widgets use
+  `package:material_ui` instead of the deprecated `package:flutter/material.dart`.
+- **`VideoPlayerAdapter` moved** to `package:video_pool/video_pool_video_player.dart`.
+  The main library no longer imports `dart:io` on the web, so the package builds
+  with `flutter build web --wasm`.
+- **Narrower public API.** `LruCache`, `MemoryManager`, `LifecycleOrchestrator`,
+  `DeviceMonitor`, `VideoPoolDesktopPlugin`, `PredictiveScrollEngine`,
+  `BandwidthEstimator`, `ThumbnailExtractor` and `VideoPoolLogger` are no longer
+  exported. Use `defaultVideoPoolPlatform()` instead of `DeviceMonitor()`.
+- **Network sources play through a local cache proxy** when a
+  `FilePreloadManager` is set. `getCachedPath` returns a path only for files that
+  are completely on disk; a prefix is no longer handed to the player as a whole
+  file.
+- **`PoolEvent` has a new sealed subtype, `QoeEvent`**, so exhaustive `switch`es
+  over `PoolEvent` need one more case.
+- **`VideoPoolPlatform` gained `setIosAudioCategory`.** Classes that `extend` it
+  inherit a no-op; classes that `implement` it must add the method.
+- **Pausing with a negative primary index is gone.** Use `VideoPool.pauseAll()` /
+  `resumePrimary()` (or `VideoPoolController.pauseAll()` / `resume()`); negative
+  indices passed to `onVisibilityChanged` are ignored and the source resolver is
+  never called outside `0..itemCount - 1`.
+- Dependency floors: `media_kit ^1.2.6`, `media_kit_video ^2.0.1` (1.x dropped),
+  `media_kit_libs_video ^1.0.7`, `video_player ^2.14.0`, `crypto ^3.0.6`.
+
+### Fixed
+- **Prefetching never worked.** The download isolate captured the manager and
+  failed on every call; the error was swallowed. Failures are now reported as
+  `ErrorEvent`s.
+- **Cached videos stopped at 2 MB and cached HLS lost its segments.** Playback now
+  goes through the proxy, which serves cached bytes, streams the rest and rewrites
+  HLS playlist URIs. Range requests work even when the origin ignores them.
+- **Evicted cache entries kept their files** and could evict keys a player was
+  using. Eviction deletes the file, updates the size total and skips locked keys.
+- **One failing `swapSource`, `prepare` or resolver call stopped the pool for the
+  rest of the session.** Failures are reported as `ErrorEvent`s and the pool keeps
+  working; `dispose()` waits for an in-flight step.
+- **Audio-focus loss crashed resolvers** by asking for index -1.
+- **Videos kept playing in the background.** `VideoPoolScope` pauses on `hidden` /
+  `paused` and resumes the primary item on return, with or without audio focus.
+- **Android: going to the background was treated as memory pressure** and left the
+  pool at one player for the rest of the session. `TRIM_MEMORY_UI_HIDDEN` no longer
+  counts, pressure decays after 30 s and API 34+ samples `lowMemory`.
+- **Player errors and stalls never reached the UI.** `VideoCard` shows the error
+  widget (with a working retry) and the buffering indicator.
+- **The primary video waited for its neighbours to prepare.** It now plays first.
+- **Recovery ignored the shared `DecoderBudget`** and revoked tokens disposed
+  nothing.
+- **Config fields with no effect:** `PlaybackConfig` (loop, volume, speed),
+  `preloadTimeout`, `visibilityPauseThreshold` and `memoryBudgetBytes` now work.
+- **iOS:** calling `startMonitoring` twice is harmless, battery monitoring is only
+  switched off by whoever switched it on, and memory pressure comes from the
+  system's memory-pressure source.
+- **Device status is reported only when it changes** (no `ThrottleEvent` every
+  2 seconds).
+- **Scroll prediction ran after the scroll had stopped.** It now runs when the
+  fling starts, with the release velocity and Flutter's own scroll physics.
+- `VideoListView` no longer starts from a fake index 0, passes every visibility
+  change to the pool and plays the most visible video in mixed lists.
+- `VideoPoolScope` reacts to a new config, cache, decoder budget or resolver.
+- `VideoThumbnail` decodes at its displayed size.
+- `MediaKitAdapter` forwards `VideoSource.headers` and applies `hls-bitrate=min`
+  only to HLS sources.
+- Android thumbnail channel: unknown methods answer `notImplemented`, the
+  retriever is always released and the channel is unregistered on detach.
+
+### Added
+- **Play-while-caching proxy** for MP4 and HLS (`FilePreloadManager.playbackUrlFor`).
+- **`VideoPoolController`**: `currentIndex`, `jumpTo`, `pauseAll`, `resume`,
+  `setMuted`, `events`, `metrics`.
+- **QoE metrics**: time to first frame and swipe-to-play (p50/p95), rebuffer count
+  and duration, watch time (`PlaybackStartEvent`, `RebufferEvent`,
+  `WatchTimeEvent`); shown in the example's Insights tab.
+- **`VideoPoolConfig.preloadBudget`** (`PreloadBudget.seconds(3)` by default or
+  `PreloadBudget.bytes(n)`), sized by bitrate or measured bandwidth; prefetches in
+  the old direction are cancelled when the swipe direction changes.
+- **`VideoPoolConfig.abrPolicy`** (`HlsRenditionSelector`): the next HLS item opens
+  at the rendition the measured bandwidth can carry.
+- `VideoPoolConfig.iosAudioCategory`, `VideoSource.bitrateBitsPerSec`,
+  `VideoPool.retry`, `setPlaybackConfig`, `setMuted`, `primaryIndex`,
+  `sourceResolver`, `VideoListView.isVideo`, semantics labels on the overlay, error
+  and thumbnail widgets.
+- Android decoder count from `getMaxSupportedInstances()`.
+- Web (wasm) demo target in the example, CI jobs for pana, wasm, APK and iOS
+  builds, and an 80% line-coverage gate.
+
 ## 0.6.1
 
 ### Removed

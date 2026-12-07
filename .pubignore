@@ -7,3 +7,14 @@ android/app/
 ios/Flutter/
 ios/Runner/
 assets/
+coverage/
+docs/
+CLAUDE.md
+.superpowers/
+pubspec.lock
+example/pubspec.lock
+Pods/
+.gradle/
+.idea/
+*.iml
+.metadata
