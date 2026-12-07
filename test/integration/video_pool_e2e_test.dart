@@ -175,17 +175,17 @@ void main() {
       expect(pool.getEntryForIndex(0), isNotNull);
       expect(pool.statistics.currentActive, greaterThanOrEqualTo(1));
 
-      // Simulate tab switch away: primary = -1 (no video visible).
-      pool.onVisibilityChanged(primaryIndex: -1, visibilityRatios: const {});
-      await Future<void>.delayed(Duration.zero);
+      // Simulate tab switch away: suspend playback.
+      await pool.pauseAll();
+      expect(pool.getEntryForIndex(0)!.lifecycleState, LifecycleState.paused);
 
-      // After primary=-1, the reconciliation should release entries.
       final events = <PoolEvent>[];
       final sub = pool.eventStream.listen(events.add);
 
-      // Simulate tab switch back: set primary back to 0.
-      pool.onVisibilityChanged(primaryIndex: 0, visibilityRatios: {0: 1.0});
+      // Simulate tab switch back: resume the primary video.
+      await pool.resumePrimary();
       await Future<void>.delayed(Duration.zero);
+      expect(pool.getEntryForIndex(0)!.lifecycleState, LifecycleState.playing);
 
       expect(
         pool.getEntryForIndex(0),
