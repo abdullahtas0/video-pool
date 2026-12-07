@@ -9,7 +9,12 @@ ios/Runner/
 assets/
 coverage/
 docs/
-CLAUDE.md
+# Root markdown: ship only the package docs, never local notes.
+/*.md
+!/README.md
+!/CHANGELOG.md
+!/MIGRATION.md
+!/CONTRIBUTING.md
 .superpowers/
 pubspec.lock
 example/pubspec.lock
