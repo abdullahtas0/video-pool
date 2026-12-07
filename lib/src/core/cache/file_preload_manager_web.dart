@@ -1,3 +1,4 @@
+import '../events/pool_event.dart';
 import '../models/video_source.dart';
 
 /// Web stub for [FilePreloadManager].
@@ -28,6 +29,9 @@ class FilePreloadManager {
 
   /// Keys locked by a player. Tracked so lock/unlock/isLocked stay consistent.
   final Set<String> _lockedKeys = {};
+
+  /// Diagnostic events. Never emits on web.
+  Stream<PoolEvent> get events => const Stream<PoolEvent>.empty();
 
   /// Always `0` — no files are cached on web.
   int get currentCacheSizeBytes => 0;

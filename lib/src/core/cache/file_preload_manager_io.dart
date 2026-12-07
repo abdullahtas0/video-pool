@@ -4,7 +4,9 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 
+import '../events/pool_event.dart';
 import '../memory/lru_cache.dart';
 import '../models/video_source.dart';
 import 'file_preload_types.dart';
@@ -109,6 +111,23 @@ class FilePreloadManager {
   final Map<String, int> _retryCount = {};
 
   bool _disposed = false;
+
+  final StreamController<PoolEvent> _events =
+      StreamController<PoolEvent>.broadcast();
+
+  /// Diagnostic events from the cache (errors, hits, misses, evictions).
+  ///
+  /// [VideoPool] forwards these into its own event stream.
+  Stream<PoolEvent> get events => _events.stream;
+
+  void _emit(PoolEvent event) {
+    if (!_events.isClosed) _events.add(event);
+  }
+
+  void _reportError(String code, String message) {
+    debugPrint('[video_pool] $code $message');
+    _emit(ErrorEvent(code: code, message: message, fatal: false));
+  }
 
   /// Current total size of cached files on disk.
   int get currentCacheSizeBytes => _currentCacheSizeBytes;
@@ -275,18 +294,20 @@ class FilePreloadManager {
 
       final destPath = _filePathForKey(key);
 
+      // Build the params as a final local so the isolate closure captures
+      // nothing but this sendable value object (capturing `this` would drag
+      // the un-sendable Completers in [_activeFetches] along).
+      final params = _DownloadParams(
+        url: source.url,
+        destPath: destPath,
+        headers: Map<String, String>.of(source.headers),
+        bytesToFetch: bytesToFetch,
+        connectionTimeoutSeconds: connectionTimeoutSeconds,
+        resumeFromByte: resumeFromByte,
+        etag: resumeEtag,
+      );
       final result = await Isolate.run<_DownloadResult>(
-        () => _downloadInIsolate(
-          _DownloadParams(
-            url: source.url,
-            destPath: destPath,
-            headers: source.headers,
-            bytesToFetch: bytesToFetch,
-            connectionTimeoutSeconds: connectionTimeoutSeconds,
-            resumeFromByte: resumeFromByte,
-            etag: resumeEtag,
-          ),
-        ),
+        () => _downloadEntry(params),
       );
 
       if (_disposed || completer.isCompleted) {
@@ -295,6 +316,7 @@ class FilePreloadManager {
       }
 
       if (result.error != null) {
+        _reportError('PREFETCH_FAILED', '${source.url}: ${result.error}');
         // Increment retry count for resume failures.
         _retryCount[key] = (_retryCount[key] ?? 0) + 1;
 
@@ -379,7 +401,8 @@ class FilePreloadManager {
 
       if (!completer.isCompleted) completer.complete(result.path);
       return result.path;
-    } catch (_) {
+    } catch (e) {
+      _reportError('PREFETCH_FAILED', '${source.url}: $e');
       if (!completer.isCompleted) completer.complete(null);
       return null;
     } finally {
@@ -455,6 +478,7 @@ class FilePreloadManager {
     _activeFetches.clear();
     _lockedKeys.clear();
     _retryCount.clear();
+    await _events.close();
   }
 
   // ──────────────────────────── Helpers ──────────────────────────────────
@@ -489,6 +513,11 @@ class FilePreloadManager {
       // Best-effort deletion.
     }
   }
+
+  /// Isolate entry point. Static so the closure handed to [Isolate.run]
+  /// captures only the sendable [_DownloadParams].
+  static Future<_DownloadResult> _downloadEntry(_DownloadParams params) =>
+      _downloadInIsolate(params);
 
   /// Top-level / static function that runs inside an isolate.
   ///
@@ -537,7 +566,11 @@ class FilePreloadManager {
           sink = fileSink;
           var totalBytes = params.resumeFromByte;
 
-          await for (final chunk in response) {
+          await for (final raw in response) {
+            final remaining = params.bytesToFetch - totalBytes;
+            final chunk = raw.length > remaining
+                ? raw.sublist(0, remaining)
+                : raw;
             try {
               fileSink.add(chunk);
             } catch (e) {
@@ -652,7 +685,9 @@ class FilePreloadManager {
     final fileSink = file.openWrite();
     var totalBytes = 0;
 
-    await for (final chunk in response) {
+    await for (final raw in response) {
+      final remaining = params.bytesToFetch - totalBytes;
+      final chunk = raw.length > remaining ? raw.sublist(0, remaining) : raw;
       try {
         fileSink.add(chunk);
       } catch (e) {
