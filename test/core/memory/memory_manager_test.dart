@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:video_pool/src/core/memory/memory_manager.dart';
 import 'package:video_pool/video_pool.dart';
 
 import '../../mocks/mock_player_adapter.dart';
@@ -19,9 +20,8 @@ void main() {
   PoolEntry createEntry(int id, {int memoryBytes = 30 * 1024 * 1024}) {
     final adapter = MockPlayerAdapter();
     when(() => adapter.estimatedMemoryBytes).thenReturn(memoryBytes);
-    when(
-      () => adapter.stateNotifier,
-    ).thenReturn(ValueNotifier(const PlayerState()));
+    when(() => adapter.stateNotifier)
+        .thenReturn(ValueNotifier(const PlayerState()));
     return PoolEntry(id: id, adapter: adapter);
   }
 

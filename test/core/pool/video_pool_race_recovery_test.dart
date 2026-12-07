@@ -29,9 +29,8 @@ void main() {
   MockPlayerAdapter createMockAdapter() {
     final adapter = MockPlayerAdapter();
     when(() => adapter.estimatedMemoryBytes).thenReturn(30 * 1024 * 1024);
-    when(
-      () => adapter.stateNotifier,
-    ).thenReturn(ValueNotifier(const PlayerState()));
+    when(() => adapter.stateNotifier)
+        .thenReturn(ValueNotifier(const PlayerState()));
     when(() => adapter.isReusable).thenReturn(true);
     when(() => adapter.swapSource(any())).thenAnswer((_) async {});
     when(() => adapter.prepare()).thenAnswer((_) async {});
@@ -56,28 +55,25 @@ void main() {
   }
 
   group('C2: Race — device events vs reconciliation', () {
-    test(
-      'emergency flush during active reconciliation does not throw',
-      () async {
-        final pool = createPool();
+    test('emergency flush during active reconciliation does not throw', () async {
+      final pool = createPool();
 
-        // Start a reconciliation.
-        pool.onVisibilityChanged(primaryIndex: 0, visibilityRatios: {0: 1.0});
+      // Start a reconciliation.
+      pool.onVisibilityChanged(primaryIndex: 0, visibilityRatios: {0: 1.0});
 
-        // Immediately trigger emergency flush (before reconciliation completes).
-        // This should be serialized and not cause concurrent modification.
-        pool.onDeviceStatusChanged(
-          thermalLevel: ThermalLevel.nominal,
-          memoryPressure: MemoryPressureLevel.terminal,
-        );
+      // Immediately trigger emergency flush (before reconciliation completes).
+      // This should be serialized and not cause concurrent modification.
+      pool.onDeviceStatusChanged(
+        thermalLevel: ThermalLevel.nominal,
+        memoryPressure: MemoryPressureLevel.terminal,
+      );
 
-        // Let everything settle.
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+      // Let everything settle.
+      await Future<void>.delayed(const Duration(milliseconds: 100));
 
-        // Should not have thrown — pool is still usable (or properly flushed).
-        pool.dispose();
-      },
-    );
+      // Should not have thrown — pool is still usable (or properly flushed).
+      pool.dispose();
+    });
 
     test(
       'rapid device status changes are serialized without exceptions',

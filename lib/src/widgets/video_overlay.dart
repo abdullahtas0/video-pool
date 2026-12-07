@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../core/lifecycle/lifecycle_state.dart';
 
@@ -17,6 +17,9 @@ class VideoOverlay extends StatelessWidget {
     required this.lifecycleState,
     this.onTap,
     this.showControls = true,
+    this.playLabel = 'Play video',
+    this.pauseLabel = 'Pause video',
+    this.loadingLabel = 'Loading video',
   });
 
   /// The current lifecycle state of the video.
@@ -28,12 +31,40 @@ class VideoOverlay extends StatelessWidget {
   /// Whether to show play/pause control icons.
   final bool showControls;
 
+  /// Screen reader label while paused (tapping plays).
+  final String playLabel;
+
+  /// Screen reader label while playing (tapping pauses).
+  final String pauseLabel;
+
+  /// Screen reader label while preparing or buffering.
+  final String loadingLabel;
+
+  String? get _semanticLabel => switch (lifecycleState) {
+    LifecycleState.buffering || LifecycleState.preparing => loadingLabel,
+    LifecycleState.paused || LifecycleState.ready => playLabel,
+    LifecycleState.playing => pauseLabel,
+    _ => null,
+  };
+
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
+    final label = _semanticLabel;
+    final loading =
+        lifecycleState == LifecycleState.buffering ||
+        lifecycleState == LifecycleState.preparing;
+    return Semantics(
+      container: true,
+      label: label,
+      button: onTap != null && !loading && label != null,
+      liveRegion: loading,
       onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: _buildOverlayContent(),
+      excludeSemantics: true,
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: _buildOverlayContent(),
+      ),
     );
   }
 

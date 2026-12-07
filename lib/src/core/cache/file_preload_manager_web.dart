@@ -1,3 +1,6 @@
+import '../events/pool_event.dart';
+import 'file_preload_types.dart';
+import 'hls_playlist.dart';
 import '../models/video_source.dart';
 
 /// Web stub for [FilePreloadManager].
@@ -15,6 +18,7 @@ class FilePreloadManager {
     this.maxCacheSizeBytes = 500 * 1024 * 1024,
     int maxEntries = 100,
     this.connectionTimeoutSeconds = 15,
+    this.maxConcurrentDownloads = 2,
   });
 
   /// The directory where cached video files would be stored (unused on web).
@@ -26,8 +30,14 @@ class FilePreloadManager {
   /// HTTP connection timeout in seconds.
   final int connectionTimeoutSeconds;
 
+  /// Maximum number of parallel prefetch downloads (unused on web).
+  final int maxConcurrentDownloads;
+
   /// Keys locked by a player. Tracked so lock/unlock/isLocked stay consistent.
   final Set<String> _lockedKeys = {};
+
+  /// Diagnostic events. Never emits on web.
+  Stream<PoolEvent> get events => const Stream<PoolEvent>.empty();
 
   /// Always `0` — no files are cached on web.
   int get currentCacheSizeBytes => 0;
@@ -40,6 +50,22 @@ class FilePreloadManager {
 
   /// Always `null` on web.
   String? getThumbnailPath(String cacheKey) => null;
+
+  /// Always `null` on web.
+  CachedFile? cachedEntry(String cacheKey) => null;
+
+  /// Always `null` on web: there is no loopback proxy in the browser, so the
+  /// pool plays the original network URL.
+  Future<String?> playbackUrlFor(VideoSource source) async => null;
+
+  /// Always `null` on web.
+  int? get proxyPort => null;
+
+  /// Always empty on web.
+  Set<String> get pendingPrefetchKeys => const {};
+
+  /// No-op on web.
+  void cancelPrefetchesExcept(Set<String> keep) {}
 
   /// Lock a cache key. Harmless on web; kept for API parity.
   void lockKey(String cacheKey) => _lockedKeys.add(cacheKey);
@@ -63,7 +89,15 @@ class FilePreloadManager {
   Future<String?> prefetch(
     VideoSource source, {
     int bytesToFetch = 2 * 1024 * 1024,
+    double hlsSeconds = 3,
+    HlsVariant Function(List<HlsVariant> variants)? hlsVariantSelector,
   }) async => null;
+
+  /// No HLS rendition selection on web; always `null`.
+  Future<VideoSource?> hlsRendition(
+    VideoSource source,
+    HlsVariant Function(List<HlsVariant> variants) choose,
+  ) async => null;
 
   /// No-op on web.
   void cancelPrefetch(String cacheKey) {}

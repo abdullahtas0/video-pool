@@ -32,6 +32,10 @@ class PoolEntry {
   /// Which video index this entry is assigned to, or null if idle.
   int? assignedIndex;
 
+  /// The index this entry was assigned to before its current or last
+  /// assignment, reported as `SwapEvent.fromIndex`.
+  int? lastAssignedIndex;
+
   /// The current lifecycle state of this entry.
   LifecycleState get lifecycleState => lifecycleNotifier.value;
 
@@ -45,6 +49,7 @@ class PoolEntry {
   ///
   /// Updates [assignedIndex], [currentSource], and [lastUsed].
   void assignTo(int index, VideoSource source) {
+    if (assignedIndex != null) lastAssignedIndex = assignedIndex;
     assignedIndex = index;
     currentSource = source;
     lastUsed = DateTime.now();
@@ -54,6 +59,7 @@ class PoolEntry {
   ///
   /// Clears the assignment but does NOT dispose the adapter.
   void release() {
+    if (assignedIndex != null) lastAssignedIndex = assignedIndex;
     assignedIndex = null;
     currentSource = null;
     lifecycleNotifier.value = LifecycleState.idle;

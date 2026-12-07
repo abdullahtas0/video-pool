@@ -8,14 +8,25 @@ on:
 
 jobs:
   test:
-    name: Analyze & test
+    name: Analyze & test (Flutter ${{ matrix.flutter }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Oldest supported Flutter (pubspec floor).
+          - flutter: '3.47.x'
+            version: '3.47.x'
+          # Latest stable: an empty version makes flutter-action pick it.
+          - flutter: 'stable'
+            version: ''
     steps:
       - uses: actions/checkout@v7
 
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: ${{ matrix.version }}
           cache: true
 
       - name: Flutter version
@@ -28,16 +39,110 @@ jobs:
         run: dart format --output=none --set-exit-if-changed .
 
       - name: Analyze
-        run: flutter analyze
+        run: flutter analyze --fatal-infos
 
-      - name: Run tests
-        run: flutter test
+      - name: Run tests with coverage
+        run: flutter test --coverage
+
+      - name: Enforce line coverage >= 80%
+        run: |
+          awk -F: '/^LF:/{lf+=$2} /^LH:/{lh+=$2} END {
+            pct = lf ? 100 * lh / lf : 0
+            printf "Line coverage: %.1f%% (%d/%d)\n", pct, lh, lf
+            if (pct < 80) { print "Coverage is below 80%"; exit 1 }
+          }' coverage/lcov.info
 
       - name: Analyze example
         working-directory: example
         run: |
           flutter pub get
-          flutter analyze
+          flutter analyze --fatal-infos
 
       - name: Validate package for publishing
         run: dart pub publish --dry-run
+
+  pana:
+    name: Package score (pana >= 160)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Run pana
+        run: |
+          flutter pub get
+          dart pub global activate pana
+          dart pub global run pana --no-warning --json . > pana.json
+          python3 - <<'PY'
+          import json
+          d = json.load(open('pana.json'))
+          s = d['scores']
+          print(f"pana: {s['grantedPoints']}/{s['maxPoints']}")
+          print('tags:', ' '.join(d.get('tags', [])))
+          assert s['grantedPoints'] >= 160, 'pana score below 160'
+          assert 'is:wasm-ready' in d.get('tags', []), 'not wasm-ready'
+          PY
+
+  build-web:
+    name: Example web build (wasm)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build
+        working-directory: example
+        run: |
+          flutter pub get
+          flutter build web --wasm
+
+  build-android:
+    name: Example Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build
+        working-directory: example
+        run: |
+          flutter pub get
+          flutter build apk --debug
+
+      - name: Plugin unit tests
+        working-directory: example/android
+        run: ./gradlew :video_pool:testDebugUnitTest
+
+  build-ios:
+    name: Example iOS build (no codesign)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build
+        working-directory: example
+        run: |
+          flutter pub get
+          flutter build ios --no-codesign --debug

@@ -57,6 +57,14 @@ class MockDeviceMonitor implements VideoPoolPlatform {
   @override
   Stream<DeviceStatus> get statusStream => statusController.stream;
 
+  /// The category most recently passed to [setIosAudioCategory].
+  IosAudioCategory? iosAudioCategory;
+
+  @override
+  void setIosAudioCategory(IosAudioCategory category) {
+    iosAudioCategory = category;
+  }
+
   @override
   Future<bool> requestAudioFocus() async => audioFocusGranted;
 

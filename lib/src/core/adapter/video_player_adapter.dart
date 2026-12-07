@@ -1,13 +1,13 @@
 import 'dart:async';
-import 'dart:io' show File;
 
-import 'package:flutter/foundation.dart' show ValueListenable, kIsWeb;
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/widgets.dart';
 import 'package:video_player/video_player.dart';
 
 import '../models/video_source.dart';
 import 'player_adapter.dart';
 import 'player_state.dart';
+import 'video_player_file.dart';
 
 /// A [PlayerAdapter] backed by the official
 /// [`video_player`](https://pub.dev/packages/video_player) plugin.
@@ -70,10 +70,7 @@ class VideoPlayerAdapter implements PlayerAdapter {
       case VideoSourceType.asset:
         return VideoPlayerController.asset(source.url);
       case VideoSourceType.file:
-        if (kIsWeb) {
-          return VideoPlayerController.networkUrl(Uri.parse(source.url));
-        }
-        return VideoPlayerController.file(File(source.url));
+        return fileVideoPlayerController(source.url);
     }
   }
 
@@ -123,6 +120,9 @@ class VideoPlayerAdapter implements PlayerAdapter {
         phase: PlaybackPhase.error,
         errorMessage: '$error',
       );
+      // Surface the failure so the pool marks the slot as errored instead
+      // of trying to play a source that never loaded.
+      rethrow;
     }
   }
 

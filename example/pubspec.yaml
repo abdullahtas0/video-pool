@@ -4,17 +4,19 @@ publish_to: 'none'
 version: 1.0.0+1
 
 environment:
-  sdk: ^3.12.0
+  sdk: ^3.13.0
+  flutter: '>=3.47.0'
 
 dependencies:
   flutter:
     sdk: flutter
   video_pool:
     path: ../
-  media_kit: ^1.1.11
+  media_kit: ^1.2.6
   media_kit_video: ^2.0.1
-  media_kit_libs_video: ^1.0.5
+  media_kit_libs_video: ^1.0.7
   path_provider: ^2.1.0
+  material_ui: ^1.12.0
 
 dev_dependencies:
   flutter_test:

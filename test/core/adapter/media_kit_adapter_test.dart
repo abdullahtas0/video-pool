@@ -1,152 +1,232 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
-import 'package:video_pool/src/core/adapter/player_state.dart';
-import 'package:video_pool/src/core/models/video_source.dart';
+import 'package:media_kit/media_kit.dart' hide PlayerState;
+import 'package:media_kit_video/media_kit_video.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:video_pool/video_pool.dart';
+
+class _MockPlayer extends Mock implements Player {}
+
+class _MockVideoController extends Mock implements VideoController {}
+
+/// A mock media_kit [Player] whose streams are driven by the test.
+class _Harness {
+  _Harness() {
+    when(() => player.stream).thenReturn(
+      PlayerStream(
+        const Stream.empty(),
+        playing.stream,
+        completed.stream,
+        position.stream,
+        duration.stream,
+        const Stream.empty(),
+        const Stream.empty(),
+        const Stream.empty(),
+        buffering.stream,
+        const Stream.empty(),
+        buffer.stream,
+        const Stream.empty(),
+        const Stream.empty(),
+        const Stream.empty(),
+        const Stream.empty(),
+        const Stream.empty(),
+        const Stream.empty(),
+        const Stream.empty(),
+        const Stream.empty(),
+        const Stream.empty(),
+        width.stream,
+        height.stream,
+        const Stream.empty(),
+        const Stream.empty(),
+        error.stream,
+      ),
+    );
+    when(() => player.open(any(), play: any(named: 'play')))
+        .thenAnswer((inv) async {
+          opened.add(inv.positionalArguments.first as Media);
+        });
+    when(() => player.play()).thenAnswer((_) async {});
+    when(() => player.pause()).thenAnswer((_) async {});
+    when(() => player.seek(any())).thenAnswer((_) async {});
+    when(() => player.setVolume(any())).thenAnswer((_) async {});
+    when(() => player.setRate(any())).thenAnswer((_) async {});
+    when(() => player.setPlaylistMode(any())).thenAnswer((_) async {});
+    when(() => player.dispose()).thenAnswer((_) async {});
+  }
+
+  final player = _MockPlayer();
+  final opened = <Media>[];
+  final playing = StreamController<bool>.broadcast(sync: true);
+  final completed = StreamController<bool>.broadcast(sync: true);
+  final position = StreamController<Duration>.broadcast(sync: true);
+  final duration = StreamController<Duration>.broadcast(sync: true);
+  final buffering = StreamController<bool>.broadcast(sync: true);
+  final buffer = StreamController<Duration>.broadcast(sync: true);
+  final width = StreamController<int?>.broadcast(sync: true);
+  final height = StreamController<int?>.broadcast(sync: true);
+  final error = StreamController<String>.broadcast(sync: true);
+
+  MediaKitAdapter adapter() => MediaKitAdapter(
+    player: player,
+    fastStartHls: false,
+    videoControllerFactory: (_) => _MockVideoController(),
+  );
+}
 
 void main() {
-  group('MediaKitAdapter — unit logic', () {
-    // Since media_kit's Player is a concrete class that relies on native
-    // libraries (libmpv / platform channels), we cannot instantiate it in
-    // pure unit tests. Instead we test the logic that *doesn't* need a live
-    // Player: state constants, isReusable semantics, memory estimation, and
-    // the URI resolution helper.
+  setUpAll(() {
+    registerFallbackValue(Media('https://example.com/fallback.mp4'));
+    registerFallbackValue(Duration.zero);
+    registerFallbackValue(PlaylistMode.none);
+  });
 
-    group('PlaybackPhase / isReusable contract', () {
-      test('idle phase is reusable', () {
-        const state = PlayerState(phase: PlaybackPhase.idle);
-        final reusable =
-            state.phase == PlaybackPhase.idle ||
-            state.phase == PlaybackPhase.paused;
-        expect(reusable, isTrue);
-      });
+  late _Harness h;
+  setUp(() => h = _Harness());
 
-      test('paused phase is reusable', () {
-        const state = PlayerState(phase: PlaybackPhase.paused);
-        final reusable =
-            state.phase == PlaybackPhase.idle ||
-            state.phase == PlaybackPhase.paused;
-        expect(reusable, isTrue);
-      });
+  const source = VideoSource(
+    url: 'https://example.com/v.mp4',
+    headers: {'Authorization': 'Bearer t'},
+  );
 
-      test('playing phase is NOT reusable', () {
-        const state = PlayerState(phase: PlaybackPhase.playing);
-        final reusable =
-            state.phase == PlaybackPhase.idle ||
-            state.phase == PlaybackPhase.paused;
-        expect(reusable, isFalse);
-      });
+  test('swapSource opens the source with its HTTP headers', () async {
+    final a = h.adapter();
+    await a.swapSource(source);
+    expect(h.opened.single.uri, source.url);
+    expect(h.opened.single.httpHeaders, {'Authorization': 'Bearer t'});
+    verify(() => h.player.open(any(), play: false)).called(1);
+    verify(() => h.player.setVolume(100)).called(1);
+    expect(a.stateNotifier.value.currentSource, source);
+    await a.dispose();
+  });
 
-      test('buffering phase is NOT reusable', () {
-        const state = PlayerState(phase: PlaybackPhase.buffering);
-        final reusable =
-            state.phase == PlaybackPhase.idle ||
-            state.phase == PlaybackPhase.paused;
-        expect(reusable, isFalse);
-      });
+  test('file sources open their path', () async {
+    final a = h.adapter();
+    await a.swapSource(
+      const VideoSource(url: '/data/v.mp4', type: VideoSourceType.file),
+    );
+    expect(h.opened.single.uri, endsWith('/data/v.mp4'));
+    expect(h.opened.single.httpHeaders, isNull);
+    await a.dispose();
+  });
 
-      test('disposed phase is NOT reusable', () {
-        const state = PlayerState(phase: PlaybackPhase.disposed);
-        final reusable =
-            state.phase == PlaybackPhase.idle ||
-            state.phase == PlaybackPhase.paused;
-        expect(reusable, isFalse);
-      });
-    });
+  test('prepare seeks to zero and ends in ready', () async {
+    final a = h.adapter();
+    await a.swapSource(source);
+    await a.prepare();
+    verify(() => h.player.seek(Duration.zero)).called(1);
+    expect(a.stateNotifier.value.phase, PlaybackPhase.ready);
+    expect(a.isReusable, isFalse);
+    await a.dispose();
+  });
 
-    group('estimatedMemoryBytes logic', () {
-      test('default estimate matches 1920x1080 RGBA x3 buffers', () {
-        // The adapter uses 1920 * 1080 * 4 * 3 when dimensions are unknown.
-        const expected = 1920 * 1080 * 4 * 3;
-        expect(expected, equals(24883200));
-      });
+  test('playing/paused streams map to phases', () async {
+    final a = h.adapter();
+    await a.swapSource(source);
+    h.playing.add(true);
+    expect(a.stateNotifier.value.phase, PlaybackPhase.playing);
+    h.playing.add(false);
+    expect(a.stateNotifier.value.phase, PlaybackPhase.paused);
+    expect(a.isReusable, isTrue);
+    await a.dispose();
+  });
 
-      test('known dimensions produce correct estimate', () {
-        const width = 1280;
-        const height = 720;
-        const expected = width * height * 4 * 3;
-        expect(expected, equals(11059200));
-      });
+  test('buffering end never reports playing for a paused player', () async {
+    final a = h.adapter();
+    await a.swapSource(source);
+    h.playing.add(true);
+    h.buffering.add(true);
+    expect(a.stateNotifier.value.phase, PlaybackPhase.buffering);
+    h.playing.add(false);
+    h.buffering.add(false);
+    expect(a.stateNotifier.value.phase, PlaybackPhase.paused);
 
-      test('zero dimensions fall back to default', () {
-        const width = 0;
-        const height = 0;
-        const defaultEstimate = 1920 * 1080 * 4 * 3;
+    // Loading while paused is not a stall.
+    h.buffering.add(true);
+    expect(a.stateNotifier.value.phase, PlaybackPhase.paused);
+    await a.dispose();
+  });
 
-        final estimate = (width > 0 && height > 0)
-            ? width * height * 4 * 3
-            : defaultEstimate;
+  test('buffering during playback returns to playing', () async {
+    final a = h.adapter();
+    await a.swapSource(source);
+    h.playing.add(true);
+    h.buffering.add(true);
+    h.buffering.add(false);
+    expect(a.stateNotifier.value.phase, PlaybackPhase.playing);
+    await a.dispose();
+  });
 
-        expect(estimate, equals(defaultEstimate));
-      });
-    });
+  test('error stream sets the error phase and message', () async {
+    final a = h.adapter();
+    await a.swapSource(source);
+    h.error.add('HTTP 404');
+    expect(a.stateNotifier.value.phase, PlaybackPhase.error);
+    expect(a.stateNotifier.value.errorMessage, 'HTTP 404');
+    await a.dispose();
+  });
 
-    group('ghost-frame prevention on swapSource', () {
-      test('state should transition to idle with new source immediately', () {
-        // Simulate what swapSource does BEFORE calling Player.open:
-        const newSource = VideoSource(url: 'https://example.com/video2.mp4');
-        const previousState = PlayerState(
-          phase: PlaybackPhase.playing,
-          currentSource: VideoSource(url: 'https://example.com/video1.mp4'),
-          position: Duration(seconds: 30),
-        );
+  test('position, duration, buffer and size streams are tracked', () async {
+    final a = h.adapter();
+    h.duration.add(const Duration(seconds: 10));
+    h.position.add(const Duration(seconds: 2));
+    h.buffer.add(const Duration(seconds: 5));
+    h.width.add(1280);
+    h.height.add(720);
+    expect(a.duration, const Duration(seconds: 10));
+    expect(a.position, const Duration(seconds: 2));
+    expect(a.stateNotifier.value.bufferedFraction, 0.5);
+    expect(a.estimatedMemoryBytes, 1280 * 720 * 4 * 3);
+    await a.dispose();
+  });
 
-        // The adapter resets state synchronously.
-        final resetState = PlayerState(
-          phase: PlaybackPhase.idle,
-          currentSource: newSource,
-        );
+  test('default memory estimate before dimensions are known', () async {
+    final a = h.adapter();
+    expect(a.estimatedMemoryBytes, 1920 * 1080 * 4 * 3);
+    await a.dispose();
+  });
 
-        expect(resetState.phase, PlaybackPhase.idle);
-        expect(resetState.currentSource, newSource);
-        expect(resetState.position, Duration.zero);
-        expect(resetState.currentSource != previousState.currentSource, isTrue);
-      });
-    });
+  test('completion while playing pauses', () async {
+    final a = h.adapter();
+    h.playing.add(true);
+    h.completed.add(true);
+    expect(a.stateNotifier.value.phase, PlaybackPhase.paused);
+    await a.dispose();
+  });
 
-    group('media URI resolution', () {
-      // Test the URI construction logic extracted from _mediaUriForSource.
-      String resolveUri(VideoSource source) {
-        switch (source.type) {
-          case VideoSourceType.file:
-            return source.url;
-          case VideoSourceType.asset:
-            return 'asset://${source.url}';
-          case VideoSourceType.network:
-            return source.url;
-        }
-      }
+  test('controls forward to the player', () async {
+    final a = h.adapter();
+    await a.play();
+    await a.pause();
+    await a.seekTo(const Duration(seconds: 3));
+    await a.setVolume(0.5);
+    await a.setSpeed(1.5);
+    await a.setLooping(true);
+    await a.setLooping(false);
+    verify(() => h.player.play()).called(1);
+    verify(() => h.player.pause()).called(1);
+    verify(() => h.player.seek(const Duration(seconds: 3))).called(1);
+    verify(() => h.player.setVolume(50)).called(1);
+    verify(() => h.player.setRate(1.5)).called(1);
+    verify(() => h.player.setPlaylistMode(PlaylistMode.single)).called(1);
+    verify(() => h.player.setPlaylistMode(PlaylistMode.none)).called(1);
+    await a.dispose();
+  });
 
-      test('network source returns URL as-is', () {
-        const source = VideoSource(
-          url: 'https://cdn.example.com/video.mp4',
-          type: VideoSourceType.network,
-        );
-        expect(resolveUri(source), 'https://cdn.example.com/video.mp4');
-      });
+  test('dispose releases the player once and disposes the notifier', () async {
+    final a = h.adapter();
+    final notifier = a.stateNotifier;
+    await a.dispose();
+    await a.dispose();
+    verify(() => h.player.dispose()).called(1);
+    expect(() => notifier.addListener(() {}), throwsA(anything));
+    // Late stream events after dispose are ignored.
+    h.playing.add(true);
+    h.error.add('late');
+  });
 
-      test('file source returns path as-is', () {
-        const source = VideoSource(
-          url: '/data/user/0/com.app/cache/video.mp4',
-          type: VideoSourceType.file,
-        );
-        expect(resolveUri(source), '/data/user/0/com.app/cache/video.mp4');
-      });
-
-      test('asset source prepends asset://', () {
-        const source = VideoSource(
-          url: 'assets/videos/intro.mp4',
-          type: VideoSourceType.asset,
-        );
-        expect(resolveUri(source), 'asset://assets/videos/intro.mp4');
-      });
-    });
-
-    group('volume conversion', () {
-      test('0.0–1.0 maps to 0–100 for media_kit', () {
-        // media_kit uses 0–100; our API uses 0.0–1.0.
-        expect(0.0 * 100.0, 0.0);
-        expect(0.5 * 100.0, 50.0);
-        expect(1.0 * 100.0, 100.0);
-      });
-    });
+  test('videoWidget is cached', () {
+    final a = h.adapter();
+    expect(identical(a.videoWidget, a.videoWidget), isTrue);
   });
 }

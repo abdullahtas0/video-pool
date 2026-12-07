@@ -14,6 +14,7 @@ import io.flutter.plugin.common.MethodChannel.Result
 class VideoPoolPlugin : FlutterPlugin, MethodCallHandler {
     private lateinit var methodChannel: MethodChannel
     private lateinit var eventChannel: EventChannel
+    private var thumbnailChannel: MethodChannel? = null
     private var deviceMonitor: DeviceMonitor? = null
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -34,16 +35,17 @@ class VideoPoolPlugin : FlutterPlugin, MethodCallHandler {
         eventChannel.setStreamHandler(deviceMonitor)
 
         // Register thumbnail extraction channel.
-        val thumbnailChannel = MethodChannel(
+        thumbnailChannel = MethodChannel(
             binding.binaryMessenger,
             "dev.video_pool/thumbnail"
-        )
-        ThumbnailExtractor.register(thumbnailChannel)
+        ).also { ThumbnailExtractor.register(it) }
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         methodChannel.setMethodCallHandler(null)
         eventChannel.setStreamHandler(null)
+        thumbnailChannel?.let { ThumbnailExtractor.unregister(it) }
+        thumbnailChannel = null
         deviceMonitor?.stopMonitoring()
         deviceMonitor = null
     }

@@ -1,5 +1,7 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
+import '../core/pool/video_pool.dart';
+import 'fling_detector.dart';
 import 'video_pool_provider.dart';
 import 'visibility_tracker.dart';
 
@@ -21,6 +23,7 @@ class VideoListView extends StatefulWidget {
     this.controller,
     this.itemExtent,
     this.padding,
+    this.isVideo,
   });
 
   /// Total number of items in the list.
@@ -44,52 +47,102 @@ class VideoListView extends StatefulWidget {
   /// Padding around the list.
   final EdgeInsetsGeometry? padding;
 
+  /// Whether the item at an index is a video. The most visible video plays,
+  /// even when a non-video item covers more of the screen.
+  ///
+  /// When null, an item is a video if the pool's source resolver returns a
+  /// source for it.
+  final bool Function(int index)? isVideo;
+
   @override
   State<VideoListView> createState() => _VideoListViewState();
 }
 
 class _VideoListViewState extends State<VideoListView> {
   final VisibilityTracker _visibilityTracker = const VisibilityTracker();
-  int _lastPrimaryIndex = -1;
-  int _lastVisibleCount = 0;
-  double _dragStartPosition = 0.0;
-  DateTime _dragStartTime = DateTime.now();
-  bool _isDragging = false;
+  final FlingDetector _fling = FlingDetector();
+  ScrollController? _ownController;
+
+  ScrollController get _controller =>
+      widget.controller ?? (_ownController ??= ScrollController());
 
   @override
   void initState() {
     super.initState();
-    // Trigger initial visibility after the first frame so the first
-    // video starts playing, consistent with VideoFeedView behavior.
+    // Report what is actually on screen once the list has laid out, so the
+    // first video plays without waiting for a scroll.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      // Trigger initial visibility with the first few visible indices.
-      // This ensures the pool can find a video source even if the first
-      // item is non-video content (e.g. text post in a mixed feed).
-      final pool = VideoPoolProvider.maybeOf(context);
-      if (pool == null) return;
-      final visibleCount = widget.itemExtent != null
-          ? (MediaQuery.of(context).size.height / widget.itemExtent!).ceil()
-          : 3;
-      final ratios = <int, double>{};
-      for (var i = 0; i < visibleCount && i < widget.itemCount; i++) {
-        ratios[i] = i == 0 ? 1.0 : 0.5;
-      }
-      pool.onVisibilityChanged(primaryIndex: 0, visibilityRatios: ratios);
+      if (!mounted || !_controller.hasClients) return;
+      _report(_controller.position);
     });
   }
 
   @override
-  Widget build(BuildContext context) {
-    return NotificationListener<ScrollNotification>(
-      onNotification: _onScroll,
-      child: ListView.builder(
-        controller: widget.controller,
-        physics: widget.physics,
+  void dispose() {
+    _ownController?.dispose();
+    super.dispose();
+  }
+
+  bool _isVideo(VideoPool pool, int index) {
+    final predicate = widget.isVideo;
+    if (predicate != null) return predicate(index);
+    try {
+      return pool.sourceResolver(index) != null;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _report(ScrollMetrics metrics) {
+    final pool = VideoPoolProvider.maybeOf(context);
+    if (pool == null) return;
+    final extent = widget.itemExtent ?? metrics.viewportDimension;
+    var update = _visibilityTracker.computeMetricsVisibility(
+      metrics: metrics,
+      itemCount: widget.itemCount,
+      itemExtent: extent,
+      isCandidate: (i) => _isVideo(pool, i),
+    );
+    if (update.primaryIndex < 0) {
+      // No video on screen: make the most visible item primary so the
+      // pool stops the video that scrolled away.
+      update = _visibilityTracker.computeMetricsVisibility(
+        metrics: metrics,
         itemCount: widget.itemCount,
-        itemExtent: widget.itemExtent,
-        padding: widget.padding,
-        itemBuilder: widget.itemBuilder,
+        itemExtent: extent,
+      );
+      if (update.primaryIndex < 0) return;
+    }
+    // Every change goes to the pool; its threshold state machine filters
+    // updates that change nothing.
+    pool.onVisibilityChanged(
+      primaryIndex: update.primaryIndex,
+      visibilityRatios: {
+        for (final e in update.visibilityRatios.entries)
+          if (_isVideo(pool, e.key)) e.key: e.value,
+      },
+      itemCount: widget.itemCount,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    void track(PointerEvent e) => _fling.onPointer(e, context);
+    return Listener(
+      onPointerDown: track,
+      onPointerMove: track,
+      onPointerUp: track,
+      onPointerCancel: track,
+      child: NotificationListener<ScrollNotification>(
+        onNotification: _onScroll,
+        child: ListView.builder(
+          controller: _controller,
+          physics: widget.physics,
+          itemCount: widget.itemCount,
+          itemExtent: widget.itemExtent,
+          padding: widget.padding,
+          itemBuilder: widget.itemBuilder,
+        ),
       ),
     );
   }
@@ -97,50 +150,20 @@ class _VideoListViewState extends State<VideoListView> {
   bool _onScroll(ScrollNotification notification) {
     final pool = VideoPoolProvider.maybeOf(context);
     if (pool == null) return false;
+    if (notification.depth != 0) return false;
 
     final extent = widget.itemExtent ?? notification.metrics.viewportDimension;
+    _report(notification.metrics);
 
-    final update = _visibilityTracker.computeVisibility(
-      notification: notification,
-      itemCount: widget.itemCount,
-      itemExtent: extent,
-    );
-
-    if (update.primaryIndex >= 0) {
-      // Coarse filter: only notify if primary or visible count changed.
-      // Fine-grained ratio filtering is handled by pool-level threshold
-      // state machine (VideoPool.onVisibilityChanged).
-      if (update.primaryIndex != _lastPrimaryIndex ||
-          update.visibilityRatios.length != _lastVisibleCount) {
-        _lastPrimaryIndex = update.primaryIndex;
-        _lastVisibleCount = update.visibilityRatios.length;
-        pool.onVisibilityChanged(
-          primaryIndex: update.primaryIndex,
-          visibilityRatios: update.visibilityRatios,
-        );
-      }
-    }
-
-    // Track drag for velocity estimation (prediction engine).
-    if (notification is ScrollStartNotification) {
-      _isDragging = notification.dragDetails != null;
-      _dragStartPosition = notification.metrics.pixels;
-      _dragStartTime = DateTime.now();
-    } else if (notification is ScrollEndNotification && _isDragging) {
-      final dt = DateTime.now().difference(_dragStartTime).inMilliseconds;
-      if (dt > 0) {
-        final velocity =
-            (notification.metrics.pixels - _dragStartPosition) / dt * 1000;
-        if (velocity.abs() > 0) {
-          pool.onScrollUpdate(
-            position: notification.metrics.pixels,
-            velocity: velocity,
-            itemExtent: extent,
-            itemCount: widget.itemCount,
-          );
-        }
-      }
-      _isDragging = false;
+    // When the finger lifts, predict where the fling lands.
+    final fling = _fling.onNotification(notification);
+    if (fling != null) {
+      pool.onScrollUpdate(
+        position: fling.position,
+        velocity: fling.velocity,
+        itemExtent: extent,
+        itemCount: widget.itemCount,
+      );
     }
 
     return false;

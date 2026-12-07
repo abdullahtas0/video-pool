@@ -37,6 +37,8 @@ The root cause: **no orchestration layer** manages the lifecycle of video contro
 VideoPoolScope(
   config: const VideoPoolConfig(maxConcurrent: 3, preloadCount: 1),
   adapterFactory: (_) => MediaKitAdapter(),
+  // Only ever called with 0..videos.length - 1 — never a negative or
+  // past-the-end index — so plain list indexing is safe.
   sourceResolver: (index) => videos[index],
   child: VideoFeedView(sources: videos),
 )
@@ -48,13 +50,16 @@ VideoPoolScope(
 |---------|-------------|
 | **Controller Pooling** | Fixed pool of N players reused via `swapSource()`. Zero allocation during scroll. |
 | **Visibility Lifecycle** | Intersection ratio tracking drives play/pause/preload. Most visible plays, adjacent preloads, distant releases. |
-| **Thermal Throttling** | Native iOS/Android monitoring auto-reduces concurrency when device overheats. |
-| **Memory Pressure** | Responds to `onTrimMemory(RUNNING_CRITICAL)` with emergency flush to 1 player. |
-| **Disk Pre-fetching** | 500MB LRU cache downloads first 2MB of upcoming videos in isolate. Instant playback on scroll-back. |
+| **Thermal Throttling** | Native iOS/Android monitoring auto-reduces concurrency and preloading when the device heats up (see [Thermal & Memory Behavior](#thermal--memory-behavior)). |
+| **Memory Pressure** | Shrinks the pool and memory budget under pressure (`onTrimMemory(RUNNING_*)` on Android, memory warnings and the memory-pressure source on iOS). Android `onLowMemory()` triggers an emergency flush to 1 player. Backgrounding (`TRIM_MEMORY_UI_HIDDEN`) is not treated as pressure. |
+| **Play-while-caching** | A 500 MB LRU disk cache plus a local loopback proxy: the player streams through the proxy while the bytes are written to disk, so a partially cached video plays to the end and replays come from disk. HLS playlists are rewritten so segments go through the cache too. |
+| **Preload budget** | Upcoming videos are prefetched in the swipe direction. `PreloadBudget.seconds(3)` (default) converts seconds to bytes from the source bitrate, or from the measured bandwidth tier when the bitrate is unknown. |
+| **QoE metrics** | Time-to-first-frame and swipe-to-play p50/p95, rebuffer count/duration, rebuffer ratio and watch time in `MetricsSnapshot`, plus `PlaybackStartEvent` / `RebufferEvent` / `WatchTimeEvent` on the event stream. |
 | **Audio Focus** | System audio session management. Auto-pause on background, phone call, Spotify, other media app. Responds to iOS interruptions and Android focus changes. |
-| **HLS Fast-Start** | `MediaKitAdapter` tunes libmpv for `.m3u8` streams — starts at the lowest variant so the first segment arrives quickly, then ABR adapts upward. Toggle with `fastStartHls` (default on). |
+| **HLS rendition choice** | With a disk cache, once bandwidth has been measured the pool opens the next HLS item at the highest variant that fits 80% of it (`VideoPoolConfig.abrPolicy`, an `HlsRenditionSelector`). Before the first measurement `MediaKitAdapter` starts master playlists at the lowest variant (`fastStartHls`, default on) so the first segment arrives quickly. libmpv keeps the chosen rendition for that item; it does not switch up or down mid-video. |
 | **Ready-to-use Widgets** | `VideoFeedView` (TikTok), `VideoListView` (Instagram), `VideoCard` — all wiring handled. |
 | **Custom Policies** | Pluggable `LifecyclePolicy` for battery-saver, data-saver, or custom behaviors. |
+| **Imperative control** | `VideoPoolController`: `jumpTo`, `pauseAll`, `resume`, `setMuted`, the event stream and metrics from outside the widget tree. |
 | **Debug Logging** | Configurable `LogLevel` shows pool state, swaps, thermal events in dev console. |
 
 ## Quick Start
@@ -63,10 +68,10 @@ VideoPoolScope(
 
 ```yaml
 dependencies:
-  video_pool: ^0.6.1
-  media_kit: ^1.1.11
+  video_pool: ^1.0.0
+  media_kit: ^1.2.6
   media_kit_video: ^2.0.1
-  media_kit_libs_video: ^1.0.5
+  media_kit_libs_video: ^1.0.7
 ```
 
 ### 2. Initialize
@@ -102,8 +107,8 @@ Widget build(BuildContext context) {
       preloadCount: 1,
     ),
     adapterFactory: (_) => MediaKitAdapter(),
-    sourceResolver: (index) =>
-        index >= 0 && index < videos.length ? videos[index] : null,
+    // Called only with indices 0..videos.length - 1.
+    sourceResolver: (index) => videos[index],
     child: VideoFeedView(sources: videos),
   );
 }
@@ -175,14 +180,15 @@ Result: 3 players handle infinite scroll. Zero GC pressure. Instant transitions.
 ## Architecture
 
 ```
-VideoPoolScope (widget — owns lifecycle)
+VideoPoolScope (widget — owns lifecycle; optional VideoPoolController)
 ├── VideoPool (coordinator — the brain)
 │   ├── PoolEntry[0..N] (fixed slots, never disposed during scroll)
 │   │   └── PlayerAdapter → MediaKitAdapter (swapSource reuse)
 │   ├── LifecycleOrchestrator
 │   │   └── LifecyclePolicy (pluggable strategy)
 │   ├── MemoryManager (LRU budget tracking, emergency flush)
-│   └── FilePreloadManager (isolate-based disk cache)
+│   ├── QoeTracker (TTFF, rebuffer, watch time)
+│   └── FilePreloadManager (disk cache + play-while-caching proxy)
 ├── AudioFocusManager (system audio session, lifecycle observer)
 ├── DeviceMonitor (native thermal + memory streams)
 └── VisibilityTracker (intersection ratio computation)
@@ -200,8 +206,12 @@ VideoPoolScope (widget — owns lifecycle)
 | `visibilityPlayThreshold` | `double` | `0.6` | Min intersection ratio to auto-play (60%) |
 | `visibilityPauseThreshold` | `double` | `0.4` | Ratio below which to auto-pause (40%) |
 | `preloadTimeout` | `Duration` | `10s` | Max time for a preload operation |
+| `defaultPlaybackConfig` | `PlaybackConfig` | `PlaybackConfig()` | Loop, volume and speed applied to every player |
 | `lifecyclePolicy` | `LifecyclePolicy?` | `DefaultLifecyclePolicy` | Custom reconciliation strategy |
 | `logLevel` | `LogLevel` | `none` | Diagnostic logging: none/error/warning/info/debug |
+| `iosAudioCategory` | `IosAudioCategory` | `playback` | `AVAudioSession` category (`playback`, `ambient`, `soloAmbient`) |
+| `preloadBudget` | `PreloadBudget` | `PreloadBudget.seconds(3)` | How much of each upcoming video to prefetch |
+| `abrPolicy` | `HlsRenditionSelector?` | `HlsRenditionSelector()` | HLS variant choice from the measured bandwidth; `null` disables it |
 
 ### VideoSource
 
@@ -268,9 +278,13 @@ choose the playback backend:
 | `MediaKitAdapter` (default) | [media_kit](https://pub.dev/packages/media_kit) | Reuses the decoder pipeline via `swapSource` — lowest-latency transitions. HLS fast-start tuning built in. |
 | `VideoPlayerAdapter` | [video_player](https://pub.dev/packages/video_player) | Uses the standard `video_player` interface, so you can swap in any compatible backend — e.g. [`fvp`](https://pub.dev/packages/fvp) (libmpv), ExoPlayer, or AVPlayer. |
 
-Pick the adapter in `adapterFactory`:
+Pick the adapter in `adapterFactory`. `VideoPlayerAdapter` lives in its own
+library, so apps that only use media_kit never import it:
 
 ```dart
+import 'package:video_pool/video_pool.dart';
+import 'package:video_pool/video_pool_video_player.dart';
+
 VideoPoolScope(
   config: const VideoPoolConfig(maxConcurrent: 3, preloadCount: 1),
   adapterFactory: (_) => VideoPlayerAdapter(), // instead of MediaKitAdapter()
@@ -303,13 +317,16 @@ The pool dynamically adapts to device conditions:
 
 | Condition | Effect |
 |-----------|--------|
-| Thermal nominal/fair | Full `maxConcurrent`, full `preloadCount` |
-| Thermal serious | Pool shrinks to `ceil(maxConcurrent * 0.66)`, preloading disabled |
-| Thermal critical | Pool shrinks to 1 player only |
-| Memory warning | Budget reduced to 70% |
-| Memory critical | Budget reduced to 40% |
-| Memory terminal (`TRIM_MEMORY_RUNNING_CRITICAL`) | **Emergency flush** — all non-playing players instantly disposed |
+| Thermal nominal | Full `maxConcurrent`, full `preloadCount` |
+| Thermal fair | `preloadCount` − 1 |
+| Thermal serious | `maxConcurrent` halved (at least 1), preloading disabled |
+| Thermal critical | 1 player, preloading disabled |
+| Memory warning (Android `TRIM_MEMORY_RUNNING_MODERATE`, iOS memory-pressure warning) | Preloading disabled, budget reduced to 75% |
+| Memory critical (Android `TRIM_MEMORY_RUNNING_LOW` / `RUNNING_CRITICAL`, iOS memory warning or critical pressure) | `maxConcurrent` halved (at least 1), preloading disabled, budget reduced to 50% |
+| Memory terminal (Android `onLowMemory()`) | 1 player, budget 25%, **emergency flush** — every player except the primary is disposed (skipped during the first 5 s after the pool starts) |
 | Memory recovery (terminal → normal) | Pool auto-recovers to `maxConcurrent` entries and re-reconciles |
+
+Thermal and memory reductions are applied one after the other, so they stack.
 
 ## Platform Setup
 
@@ -327,7 +344,7 @@ This package uses [media_kit](https://pub.dev/packages/media_kit) for video play
 | Android | ✅ Supported | Full native monitoring (thermal, memory, audio focus) |
 | iOS | ✅ Supported | Full native monitoring (thermal, memory, audio focus) |
 | macOS / Windows / Linux | ✅ Supported | Pooling + playback work via media_kit. A no-op device monitor is selected automatically (no native thermal/memory throttling or audio focus — those are Android/iOS only). Verified end-to-end on macOS (builds, runs, pool active, no `MissingPluginException`). |
-| Web | ✅ Supported | Compiles and runs via conditional compilation: the HLS `setProperty` tuning and the `dart:io` disk cache / thumbnail extractor fall back to no-op web stubs, so the pool streams network URLs directly. Verified end-to-end in Chrome (builds, runs, pool reconciles, no errors). |
+| Web | ✅ Supported | Compiles and runs via conditional compilation — with both dart2js and **WebAssembly** (`flutter build web --wasm`). The HLS `setProperty` tuning and the `dart:io` disk cache / thumbnail extractor fall back to no-op web stubs, so the pool streams network URLs directly. |
 
 > The package selects platform implementations at compile time, so the same `import 'package:video_pool/video_pool.dart'` works everywhere. On web and desktop the disk cache and native device monitor become no-ops; pooling, visibility lifecycle, and playback still work. The package declares all six platforms (Android, iOS, web, macOS, Windows, Linux) — native channels back Android/iOS, and the rest use pure-Dart fallbacks.
 
@@ -340,8 +357,8 @@ This package uses [media_kit](https://pub.dev/packages/media_kit) for video play
 |----------|----------------|
 | iOS | 15.0 |
 | Android | API 24 (7.0) |
-| Flutter | 3.44.0 |
-| Dart | 3.12.0 |
+| Flutter | 3.47.0 |
+| Dart | 3.13.0 |
 
 ## Dependencies
 
@@ -350,18 +367,20 @@ This package uses [media_kit](https://pub.dev/packages/media_kit) for video play
 | [media_kit](https://pub.dev/packages/media_kit) | Cross-platform GPU-accelerated video playback |
 | [media_kit_video](https://pub.dev/packages/media_kit_video) | Video rendering widget |
 | [media_kit_libs_video](https://pub.dev/packages/media_kit_libs_video) | Native video codec libraries |
-
+| [video_player](https://pub.dev/packages/video_player) | Only used by the optional `VideoPlayerAdapter` (`package:video_pool/video_pool_video_player.dart`) |
 | [crypto](https://pub.dev/packages/crypto) | SHA-256 hashing for disk cache filenames |
 
 Disk cache uses `dart:io` + `Isolate`. Audio focus uses platform channels. State management uses `InheritedWidget` + `ValueNotifier` — no Provider/Riverpod required.
 
 ## Example App
 
-See the [`example/`](example/) directory for three runnable demos:
+See the [`example/`](example/) directory. The showcase app has three tabs:
 
-- **TikTok Feed** — Full-screen vertical video feed with disk caching
-- **Instagram Feed** — Mixed content list with video cards and text posts
-- **Custom Policy** — Battery-saver lifecycle policy with debug logging
+- **Feed** — Full-screen vertical (TikTok-style) feed with disk caching and a live event overlay
+- **Discover** — Instagram-style list mixing video cards and text posts
+- **Insights** — Live pool state, QoE metrics (TTFF, rebuffering, watch time), cache and device status
+
+A custom `LifecyclePolicy` is shown in [Custom LifecyclePolicy](#custom-lifecyclepolicy) above; the example app uses the default policy.
 
 ```bash
 cd example
@@ -377,9 +396,9 @@ flutter run -t lib/minimal_example.dart   # the 5-line minimal feed
 | Package | Best for | vs. video_pool |
 |---------|----------|----------------|
 | [`video_player`](https://pub.dev/packages/video_player) / [`chewie`](https://pub.dev/packages/chewie) | A single video or a player with controls | No pooling — one controller per video; rebuilding a feed re-creates decoders on every scroll. `video_pool` can *drive* `video_player` via `VideoPlayerAdapter`. |
-| [`better_player`](https://pub.dev/packages/better_player) | A feature-rich single player (HLS/DRM, subtitles) | Player-centric, not feed-centric. No fixed pool, no visibility-driven reconciliation, no thermal/memory orchestration across a list. |
+| [`better_player`](https://pub.dev/packages/better_player) (1.39+) | An all-in-one player: DRM, subtitles, PiP, its own cache, and — since 1.39 — a feed (`BetterPlayerFeed`) with a player pool and QoE telemetry | The closest alternative. Choose it if you need DRM, subtitles or PiP. `video_pool` differs in: thermal throttling and memory-pressure handling (native iOS/Android signals shrink the pool), a play-while-caching proxy (partially cached videos keep playing, HLS segments cached), swipe-direction preload budgets, and a swappable backend (media_kit **or** any `video_player` implementation). |
 | [`preload_page_view`](https://pub.dev/packages/preload_page_view) | Pre-building adjacent pages in a `PageView` | Solves widget pre-building, not *player* lifecycle. You still create/dispose controllers yourself. `video_pool` manages the players. |
-| **video_pool** | TikTok/Reels/Instagram feeds of many videos | Fixed pool reused via `swapSource()`, visibility lifecycle, thermal/memory throttling, disk cache, swappable backend (media_kit **or** video_player/fvp). |
+| **video_pool** | TikTok/Reels/Instagram feeds of many videos | Fixed pool reused via `swapSource()`, visibility lifecycle, thermal/memory throttling, play-while-caching disk cache, QoE metrics, swappable backend (media_kit **or** video_player/fvp). No DRM, subtitles or PiP. |
 
 Rule of thumb: one video → `video_player`/`chewie`; a scrollable feed of videos →
 `video_pool`.
@@ -388,9 +407,16 @@ Rule of thumb: one video → `video_player`/`chewie`; a scrollable feed of video
 
 - ✅ Web & desktop support (0.4.0)
 - ✅ `video_player`-compatible adapter for fvp / ExoPlayer / AVPlayer (0.5.0)
-- ⏳ WebAssembly (WASM) compatibility — currently blocked upstream by
-  `video_player`'s unconditional `dart:io` import; tracked.
-- ⏳ Adaptive bitrate hooks and subtitle pass-through (gathering interest)
+- ✅ WebAssembly (WASM) support, play-while-caching proxy, QoE metrics, HLS rendition choice (1.0.0)
+- ⏳ Subtitle pass-through (gathering interest)
+
+### A note on media_kit
+
+`MediaKitAdapter` is the default because media_kit can swap sources without
+tearing down the decoder. media_kit has not published a release since
+December 2025 (media_kit 1.2.6, media_kit_video 2.0.1). If that becomes a
+problem on a future Flutter or OS release, switch to `VideoPlayerAdapter` —
+the pool, widgets and cache do not depend on media_kit, only the adapter does.
 
 Ideas and feedback are welcome — open an issue or see
 [CONTRIBUTING.md](CONTRIBUTING.md).

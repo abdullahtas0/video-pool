@@ -42,6 +42,7 @@ class VideoSource {
     this.thumbnailUrl,
     this.type = VideoSourceType.network,
     this.resolutionHint,
+    this.bitrateBitsPerSec,
   }) : cacheKey = cacheKey ?? url;
 
   /// The URL or path of the video resource.
@@ -61,6 +62,13 @@ class VideoSource {
 
   /// Optional hint about expected resolution for memory estimation.
   final ResolutionHint? resolutionHint;
+
+  /// Average bitrate of a progressive file, if known (bits per second).
+  ///
+  /// Lets a time-based `PreloadBudget` turn seconds into bytes exactly;
+  /// without it the pool falls back to a size picked from the measured
+  /// bandwidth.
+  final int? bitrateBitsPerSec;
 
   /// Estimated memory usage in bytes based on [resolutionHint].
   ///
@@ -83,6 +91,7 @@ class VideoSource {
     String? thumbnailUrl,
     VideoSourceType? type,
     ResolutionHint? resolutionHint,
+    int? bitrateBitsPerSec,
   }) {
     return VideoSource(
       url: url ?? this.url,
@@ -91,6 +100,7 @@ class VideoSource {
       thumbnailUrl: thumbnailUrl ?? this.thumbnailUrl,
       type: type ?? this.type,
       resolutionHint: resolutionHint ?? this.resolutionHint,
+      bitrateBitsPerSec: bitrateBitsPerSec ?? this.bitrateBitsPerSec,
     );
   }
 
@@ -103,12 +113,19 @@ class VideoSource {
         other.cacheKey == cacheKey &&
         other.thumbnailUrl == thumbnailUrl &&
         other.type == type &&
-        other.resolutionHint == resolutionHint;
+        other.resolutionHint == resolutionHint &&
+        other.bitrateBitsPerSec == bitrateBitsPerSec;
   }
 
   @override
-  int get hashCode =>
-      Object.hash(url, cacheKey, thumbnailUrl, type, resolutionHint);
+  int get hashCode => Object.hash(
+    url,
+    cacheKey,
+    thumbnailUrl,
+    type,
+    resolutionHint,
+    bitrateBitsPerSec,
+  );
 
   @override
   String toString() =>

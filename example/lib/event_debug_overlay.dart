@@ -1,5 +1,6 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
+
+import 'package:material_ui/material_ui.dart';
 import 'package:video_pool/video_pool.dart';
 
 /// A debug overlay that shows live pool events.
@@ -50,6 +51,10 @@ class _EventDebugOverlayState extends State<EventDebugOverlay> {
           'FLUSH! survivor=${e.survivorEntryId} disposed=${e.disposedCount}',
         ErrorEvent e => 'ERR [${e.code}] ${e.message}',
         TokenEvent e => 'TOKEN ${e.runtimeType} pool=${e.poolId}',
+        PlaybackStartEvent e =>
+          'START idx ${e.index} ttff=${e.timeToFirstFrameMs}ms swipe=${e.swipeToPlayMs}ms',
+        RebufferEvent e => 'STALL idx ${e.index} ${e.durationMs}ms',
+        WatchTimeEvent e => 'WATCH idx ${e.index} ${e.durationMs}ms',
       };
       _events.insert(0, label);
       if (_events.length > _maxEvents) _events.removeLast();

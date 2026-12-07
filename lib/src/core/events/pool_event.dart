@@ -119,6 +119,7 @@ class CacheEvent extends PoolEvent {
     required this.action,
     required this.sizeBytes,
     this.downloadDurationMs,
+    this.diskBytes = 0,
   });
 
   /// The cache key (typically the video URL or a hash of it).
@@ -127,12 +128,19 @@ class CacheEvent extends PoolEvent {
   /// What happened to this cache entry.
   final CacheAction action;
 
-  /// The size of the cached data in bytes.
+  /// Bytes involved in this event.
+  ///
+  /// For [CacheAction.hit] / [CacheAction.miss] (a request served by the
+  /// play-while-caching proxy) this is the number of bytes fetched from the
+  /// network; for [CacheAction.prefetchComplete] the bytes downloaded; for
+  /// [CacheAction.evict] the size of the deleted file.
   final int sizeBytes;
 
-  /// How long the download took in milliseconds.
-  ///
-  /// Only set for [CacheAction.prefetchComplete]; `null` otherwise.
+  /// Bytes served from disk for a proxied request (0 otherwise).
+  final int diskBytes;
+
+  /// How long the network transfer took in milliseconds, when bytes were
+  /// downloaded (prefetch or proxied request); `null` otherwise.
   final int? downloadDurationMs;
 }
 
@@ -301,4 +309,52 @@ class PredictionEvent extends PoolEvent {
 
   /// The actual index the user landed on, or `null` if not yet resolved.
   final int? actualIndex;
+}
+
+/// Quality-of-experience measurements for the item that is playing.
+///
+/// All durations come from the pool's clock, so tests can drive them with a
+/// fake clock (see `VideoPool.clock`).
+sealed class QoeEvent extends PoolEvent {
+  /// Creates a QoE event for [index].
+  QoeEvent({required this.index});
+
+  /// The feed index the measurement belongs to.
+  final int index;
+}
+
+/// The primary item showed its first frame.
+class PlaybackStartEvent extends QoeEvent {
+  /// Creates a playback start event.
+  PlaybackStartEvent({
+    required super.index,
+    required this.timeToFirstFrameMs,
+    required this.swipeToPlayMs,
+  });
+
+  /// Time from the item first becoming visible to its first frame.
+  final int timeToFirstFrameMs;
+
+  /// Time from the item becoming the primary (the swipe settling on it) to
+  /// its first frame. At most [timeToFirstFrameMs].
+  final int swipeToPlayMs;
+}
+
+/// Playback of the primary item stalled to buffer and then continued (or
+/// stopped).
+class RebufferEvent extends QoeEvent {
+  /// Creates a rebuffer event.
+  RebufferEvent({required super.index, required this.durationMs});
+
+  /// How long the stall lasted.
+  final int durationMs;
+}
+
+/// A stretch of uninterrupted playback of the primary item ended.
+class WatchTimeEvent extends QoeEvent {
+  /// Creates a watch time event.
+  WatchTimeEvent({required super.index, required this.durationMs});
+
+  /// How long the item played in this stretch.
+  final int durationMs;
 }

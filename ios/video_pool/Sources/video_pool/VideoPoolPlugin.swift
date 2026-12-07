@@ -75,7 +75,8 @@ public class VideoPoolPlugin: NSObject, FlutterPlugin {
             result(nil)
 
         case "requestAudioFocus":
-            let granted = requestAudioFocus()
+            let args = call.arguments as? [String: Any]
+            let granted = requestAudioFocus(category: args?["category"] as? String)
             result(granted)
 
         case "releaseAudioFocus":
@@ -89,10 +90,24 @@ public class VideoPoolPlugin: NSObject, FlutterPlugin {
 
     // MARK: - Audio Focus
 
-    private func requestAudioFocus() -> Bool {
+    /// Maps the Dart `IosAudioCategory` name to an AVAudioSession category.
+    static func audioCategory(named name: String?) -> AVAudioSession.Category {
+        switch name {
+        case "ambient": return .ambient
+        case "soloAmbient": return .soloAmbient
+        default: return .playback
+        }
+    }
+
+    private func requestAudioFocus(category: String?) -> Bool {
         let session = AVAudioSession.sharedInstance()
+        let resolved = VideoPoolPlugin.audioCategory(named: category)
         do {
-            try session.setCategory(.playback, mode: .moviePlayback)
+            if resolved == .playback {
+                try session.setCategory(.playback, mode: .moviePlayback)
+            } else {
+                try session.setCategory(resolved)
+            }
             try session.setActive(true)
             return true
         } catch {

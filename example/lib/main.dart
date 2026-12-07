@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:video_pool/video_pool.dart';
@@ -129,12 +129,8 @@ class _AppShellState extends State<_AppShell> {
     // Audio focus.
     final audioFocus = AudioFocusManager(platform: platform);
     audioFocus.setCallbacks(
-      onPause: () {
-        pool.onVisibilityChanged(primaryIndex: -1, visibilityRatios: const {});
-      },
-      onResume: () {
-        pool.resumeLastState();
-      },
+      onPause: pool.pauseAll,
+      onResume: pool.resumePrimary,
     );
     audioFocus.startObserving();
 
@@ -217,13 +213,10 @@ class _AppShellState extends State<_AppShell> {
           if (_pool != null) {
             if (previousTab == 0 && index != 0) {
               // Leaving Feed — pause all players
-              _pool!.onVisibilityChanged(
-                primaryIndex: -1,
-                visibilityRatios: const {},
-              );
+              _pool!.pauseAll();
             } else if (previousTab != 0 && index == 0) {
-              // Returning to Feed — resume last state
-              _pool!.resumeLastState();
+              // Returning to Feed — resume the primary video
+              _pool!.resumePrimary();
             }
           }
         },

@@ -52,16 +52,33 @@ class VisibilityTracker {
   ///
   /// Returns a [VisibilityUpdate] containing the primary (most visible)
   /// index and all visibility ratios.
+  ///
+  /// [isCandidate], if given, limits which items can be primary (e.g. only
+  /// video items in a mixed list); other items still get ratios.
   VisibilityUpdate computeVisibility({
     required ScrollNotification notification,
     required int itemCount,
     required double itemExtent,
+    bool Function(int index)? isCandidate,
+  }) => computeMetricsVisibility(
+    metrics: notification.metrics,
+    itemCount: itemCount,
+    itemExtent: itemExtent,
+    isCandidate: isCandidate,
+  );
+
+  /// Like [computeVisibility], from the scroll [metrics] directly (for
+  /// example a [ScrollController.position] before any scroll happened).
+  VisibilityUpdate computeMetricsVisibility({
+    required ScrollMetrics metrics,
+    required int itemCount,
+    required double itemExtent,
+    bool Function(int index)? isCandidate,
   }) {
     if (itemCount == 0 || itemExtent <= 0) {
       return const VisibilityUpdate(primaryIndex: -1, visibilityRatios: {});
     }
 
-    final metrics = notification.metrics;
     final viewportStart = metrics.pixels;
     final viewportEnd = viewportStart + metrics.viewportDimension;
 
@@ -89,7 +106,7 @@ class VisibilityTracker {
 
       if (ratio > 0) {
         ratios[i] = ratio;
-        if (ratio > bestRatio) {
+        if (ratio > bestRatio && (isCandidate == null || isCandidate(i))) {
           bestRatio = ratio;
           bestIndex = i;
         }

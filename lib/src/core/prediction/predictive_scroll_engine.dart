@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 
 /// The result of a scroll destination prediction.
 ///
@@ -25,11 +26,13 @@ class PredictionResult {
   final int estimatedArrivalMs;
 }
 
-/// A stateless, pure-math engine that predicts where a scroll will stop.
+/// A stateless engine that predicts where a fling will stop.
 ///
-/// Uses Flutter's deterministic scroll physics constants (empirically derived
-/// from `ClampingScrollSimulation` on Android and `BouncingScrollSimulation`
-/// on iOS) to compute the final resting position from current position and
+/// It runs Flutter's own ballistic simulation for the platform's scroll
+/// physics (`ClampingScrollPhysics` on Android and desktop,
+/// `BouncingScrollPhysics` on iOS and macOS), wrapped in
+/// [PageScrollPhysics] for paged feeds, so the predicted resting position
+/// is the one the scroll view will actually reach for that release
 /// velocity.
 ///
 /// This engine is intentionally stateless: it takes a snapshot of scroll
@@ -39,45 +42,53 @@ class PredictiveScrollEngine {
   /// Creates a predictive scroll engine.
   const PredictiveScrollEngine();
 
-  /// Predict where the scroll will stop based on current physics.
+  /// Predict where the scroll will stop after a fling.
   ///
-  /// Returns `null` if prediction is not meaningful (e.g., finger still on
-  /// screen with low velocity, or the computed target equals the current page).
+  /// Returns `null` if prediction is not meaningful (velocity too low or
+  /// invalid metrics).
   ///
   /// Parameters:
-  /// - [position]: current scroll offset in pixels.
-  /// - [velocity]: current scroll velocity in pixels/second.
+  /// - [position]: scroll offset in pixels at release.
+  /// - [velocity]: release velocity in pixels/second (positive = towards
+  ///   higher indices).
   /// - [itemExtent]: height (or width) of each item in pixels.
   /// - [itemCount]: total number of items in the feed.
+  /// - [paged]: whether the scroll view snaps to pages (`PageView`). Paged
+  ///   targets are limited to the pages next to [position].
   /// - [platform]: overrides [defaultTargetPlatform] for physics selection.
   PredictionResult? predict({
     required double position,
     required double velocity,
     required double itemExtent,
     required int itemCount,
+    bool paged = false,
     TargetPlatform? platform,
   }) {
     if (itemExtent <= 0 || itemCount <= 0) return null;
 
-    final effectivePlatform = platform ?? defaultTargetPlatform;
-
     // Low velocity = user is dragging slowly, adjacent preload is sufficient.
     if (velocity.abs() < itemExtent * 0.5) return null;
 
-    // Compute final position using scroll physics deceleration.
-    final finalPosition = _computeFinalPosition(
-      position,
-      velocity,
-      effectivePlatform,
+    final physics = _physicsFor(platform ?? defaultTargetPlatform, paged);
+    final (finalPosition, durationSec) = _settle(
+      physics,
+      position: position,
+      velocity: velocity,
+      itemExtent: itemExtent,
+      itemCount: itemCount,
     );
 
-    // Convert to index.
-    final rawIndex = (finalPosition / itemExtent).round();
-    final targetIndex = rawIndex.clamp(0, itemCount - 1);
+    var targetIndex = (finalPosition / itemExtent).round();
+    if (paged) {
+      // A page view moves at most one page from where the finger left it.
+      final page = position / itemExtent;
+      final low = velocity > 0 ? page.floor() : page.ceil() - 1;
+      targetIndex = targetIndex.clamp(low, low + 1);
+    }
+    targetIndex = targetIndex.clamp(0, itemCount - 1);
 
-    // Confidence based on velocity magnitude.
-    // High velocity = lower confidence (user might tap to stop).
-    // Medium velocity after deceleration started = higher confidence.
+    // Confidence based on velocity magnitude: very fast flings are more
+    // likely to be interrupted by a tap.
     final normalizedVelocity =
         velocity.abs() / (itemExtent * 10); // 10 pages/sec = very fast
     final confidence = (1.0 - normalizedVelocity.clamp(0.0, 0.8)).clamp(
@@ -85,48 +96,49 @@ class PredictiveScrollEngine {
       0.95,
     );
 
-    // Estimated arrival time.
-    final distance = (finalPosition - position).abs();
-    final avgVelocity = velocity.abs() / 2; // rough average during deceleration
-    final arrivalMs = avgVelocity > 0
-        ? (distance / avgVelocity * 1000).round()
-        : 0;
-
     return PredictionResult(
       targetIndex: targetIndex,
       confidence: confidence,
-      estimatedArrivalMs: arrivalMs,
+      estimatedArrivalMs: (durationSec * 1000).round(),
     );
   }
 
-  /// Computes the estimated final scroll position using platform-specific
-  /// deceleration constants.
-  double _computeFinalPosition(
-    double position,
-    double velocity,
-    TargetPlatform platform,
-  ) {
-    // Android: ClampingScrollSimulation
-    // The deceleration is roughly: final = position + velocity * 0.26
-    // (empirical from Flutter source).
-    //
-    // iOS: BouncingScrollSimulation
-    // Friction-based: final = position + velocity / frictionCoefficient
-    // frictionCoefficient ~= 0.135 (from Flutter's BouncingScrollSimulation).
+  static ScrollPhysics _physicsFor(TargetPlatform platform, bool paged) {
+    final ScrollPhysics base = switch (platform) {
+      TargetPlatform.iOS ||
+      TargetPlatform.macOS => const BouncingScrollPhysics(),
+      TargetPlatform.android ||
+      TargetPlatform.fuchsia ||
+      TargetPlatform.linux ||
+      TargetPlatform.windows => const ClampingScrollPhysics(),
+    };
+    return paged ? const PageScrollPhysics().applyTo(base) : base;
+  }
 
-    switch (platform) {
-      case TargetPlatform.iOS:
-      case TargetPlatform.macOS:
-        // iOS friction-based deceleration.
-        const friction = 0.135;
-        return position + velocity / friction;
-      case TargetPlatform.android:
-      case TargetPlatform.fuchsia:
-      case TargetPlatform.linux:
-      case TargetPlatform.windows:
-        // Android clamping deceleration (empirical constant from Flutter source).
-        const decelerationFactor = 0.26;
-        return position + velocity * decelerationFactor;
+  /// Runs the ballistic simulation to rest; returns (position, seconds).
+  static (double, double) _settle(
+    ScrollPhysics physics, {
+    required double position,
+    required double velocity,
+    required double itemExtent,
+    required int itemCount,
+  }) {
+    final metrics = FixedScrollMetrics(
+      minScrollExtent: 0,
+      maxScrollExtent: itemExtent * (itemCount - 1),
+      pixels: position,
+      viewportDimension: itemExtent,
+      axisDirection: AxisDirection.down,
+      devicePixelRatio: 1,
+    );
+    final simulation = physics.createBallisticSimulation(metrics, velocity);
+    if (simulation == null) return (position, 0);
+    const step = 1 / 60;
+    const maxSeconds = 10.0;
+    var t = 0.0;
+    while (!simulation.isDone(t) && t < maxSeconds) {
+      t += step;
     }
+    return (simulation.x(t), t);
   }
 }

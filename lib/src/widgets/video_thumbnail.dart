@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Placeholder widget shown before video playback begins.
 ///
@@ -11,6 +11,7 @@ class VideoThumbnail extends StatelessWidget {
     this.thumbnailUrl,
     this.fit = BoxFit.cover,
     this.placeholder,
+    this.semanticLabel,
   });
 
   /// URL of the thumbnail image. If null, [placeholder] is shown instead.
@@ -25,12 +26,40 @@ class VideoThumbnail extends StatelessWidget {
   /// is shown.
   final Widget? placeholder;
 
+  /// Description of the thumbnail for screen readers. When null the image
+  /// is treated as decorative.
+  final String? semanticLabel;
+
   @override
   Widget build(BuildContext context) {
     if (thumbnailUrl != null && thumbnailUrl!.isNotEmpty) {
+      return LayoutBuilder(
+        builder: (context, constraints) =>
+            _buildImage(context, constraints.maxWidth),
+      );
+    }
+
+    return placeholder ?? _defaultPlaceholder();
+  }
+
+  /// Decodes at the size it is shown (logical width × device pixel ratio)
+  /// instead of the full source resolution.
+  static int? cacheWidthFor(double logicalWidth, double devicePixelRatio) {
+    if (!logicalWidth.isFinite || logicalWidth <= 0) return null;
+    return (logicalWidth * devicePixelRatio).round();
+  }
+
+  Widget _buildImage(BuildContext context, double width) {
+    {
       return Image.network(
         thumbnailUrl!,
         fit: fit,
+        cacheWidth: cacheWidthFor(
+          width,
+          MediaQuery.devicePixelRatioOf(context),
+        ),
+        semanticLabel: semanticLabel,
+        excludeFromSemantics: semanticLabel == null,
         width: double.infinity,
         height: double.infinity,
         errorBuilder: (context, error, stackTrace) {
@@ -57,8 +86,6 @@ class VideoThumbnail extends StatelessWidget {
         },
       );
     }
-
-    return placeholder ?? _defaultPlaceholder();
   }
 
   Widget _defaultPlaceholder() {

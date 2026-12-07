@@ -46,10 +46,10 @@ void main() {
       await adapter.dispose();
     });
 
-    test('reports error phase when controller creation fails', () async {
+    test('throws and reports error phase when creation fails', () async {
       fake.failCreate = true;
       final adapter = VideoPlayerAdapter();
-      await adapter.swapSource(source);
+      await expectLater(adapter.swapSource(source), throwsA(anything));
 
       expect(adapter.stateNotifier.value.phase, PlaybackPhase.error);
       expect(adapter.stateNotifier.value.errorMessage, isNotNull);
@@ -57,11 +57,11 @@ void main() {
       await adapter.dispose();
     });
 
-    test('reports error phase when the factory throws', () async {
+    test('rethrows and reports error phase when the factory throws', () async {
       final adapter = VideoPlayerAdapter(
         controllerFactory: (_) => throw StateError('boom'),
       );
-      await adapter.swapSource(source);
+      await expectLater(adapter.swapSource(source), throwsStateError);
 
       expect(adapter.stateNotifier.value.phase, PlaybackPhase.error);
       expect(adapter.stateNotifier.value.errorMessage, contains('boom'));
@@ -120,6 +120,29 @@ void main() {
       expect(fake.calls, contains('setLooping:true'));
 
       await adapter.dispose();
+    });
+  });
+
+  group('VideoPlayerAdapter.defaultControllerFactory', () {
+    test('maps each source type to the matching controller', () {
+      final network = VideoPlayerAdapter.defaultControllerFactory(
+        const VideoSource(
+          url: 'https://example.com/a.mp4',
+          headers: {'Authorization': 'x'},
+        ),
+      );
+      expect(network.dataSourceType, DataSourceType.network);
+      expect(network.httpHeaders, {'Authorization': 'x'});
+
+      final file = VideoPlayerAdapter.defaultControllerFactory(
+        const VideoSource(url: '/tmp/a.mp4', type: VideoSourceType.file),
+      );
+      expect(file.dataSourceType, DataSourceType.file);
+
+      final asset = VideoPlayerAdapter.defaultControllerFactory(
+        const VideoSource(url: 'assets/a.mp4', type: VideoSourceType.asset),
+      );
+      expect(asset.dataSourceType, DataSourceType.asset);
     });
   });
 

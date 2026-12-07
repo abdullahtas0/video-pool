@@ -43,3 +43,6 @@ docs/
 
 # Crash logs
 flutter_*.log
+
+# Test coverage output
+coverage/

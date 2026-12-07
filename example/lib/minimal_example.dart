@@ -5,7 +5,7 @@
 // For the full-featured showcase (Feed / Discover / Insights tabs, disk cache,
 // device monitoring, live metrics), run the default entrypoint: lib/main.dart.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:video_pool/video_pool.dart';
 
@@ -14,12 +14,10 @@ const _videos = [
     url: 'https://flutter.github.io/assets-for-api-docs/assets/videos/bee.mp4',
   ),
   VideoSource(
-    url:
-        'https://flutter.github.io/assets-for-api-docs/assets/videos/butterfly.mp4',
+    url: 'https://flutter.github.io/assets-for-api-docs/assets/videos/butterfly.mp4',
   ),
   VideoSource(
-    url:
-        'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4',
+    url: 'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4',
   ),
 ];
 
