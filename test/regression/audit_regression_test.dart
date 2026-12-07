@@ -320,7 +320,7 @@ void main() {
         final files = dir
             .listSync()
             .whereType<File>()
-            .where((f) => f.path.contains('vp_'))
+            .where((f) => f.uri.pathSegments.last.startsWith('vp_'))
             .length;
         expect(m.isCached(url('a.mp4')), isFalse);
         expect(files, 2);

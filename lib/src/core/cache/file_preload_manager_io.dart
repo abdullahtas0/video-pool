@@ -112,7 +112,14 @@ class FilePreloadManager implements ProxyCacheStore {
     this.connectionTimeoutSeconds = 15,
     this.maxConcurrentDownloads = 2,
   }) {
-    _diskCache = LruCache<String, CachedFile>(maxSize: maxEntries);
+    _diskCache = LruCache<String, CachedFile>(
+      maxSize: maxEntries,
+      // Entries in use by a player or being written are never evicted.
+      canEvict: (key, _) =>
+          !_lockedKeys.contains(key) && !_writers.contains(key),
+      // Capacity eviction deletes the file and fixes the size total.
+      onEvict: (key, value) => unawaited(_onEvicted(key, value)),
+    );
   }
 
   /// The directory where cached video files are stored.

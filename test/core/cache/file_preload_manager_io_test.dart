@@ -52,4 +52,56 @@ void main() {
     await sub.cancel();
     await m.dispose();
   });
+
+  test('count eviction deletes the file and skips locked keys', () async {
+    final m = FilePreloadManager(cacheDirectory: dir.path, maxEntries: 2);
+    m.lockKey(url('a.mp4'));
+    for (final n in ['a.mp4', 'b.mp4', 'c.mp4']) {
+      await m.prefetch(VideoSource(url: url(n)));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(m.isCached(url('a.mp4')), isTrue, reason: 'locked');
+    expect(m.isCached(url('b.mp4')), isFalse, reason: 'next LRU candidate');
+    expect(m.isCached(url('c.mp4')), isTrue);
+    final files = dir
+        .listSync()
+        .whereType<File>()
+        .where((f) => f.uri.pathSegments.last.startsWith('vp_'))
+        .length;
+    expect(files, 2);
+    expect(m.currentCacheSizeBytes, 2 * 2 * 1024 * 1024);
+    await m.dispose();
+  });
+
+  test(
+    'size eviction deletes files and keeps the total under the limit',
+    () async {
+      final m = FilePreloadManager(
+        cacheDirectory: dir.path,
+        maxCacheSizeBytes: 5 * 1024 * 1024,
+      );
+      final events = <PoolEvent>[];
+      final sub = m.events.listen(events.add);
+      for (final n in ['a.mp4', 'b.mp4', 'c.mp4']) {
+        await m.prefetch(VideoSource(url: url(n)));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(m.isCached(url('a.mp4')), isFalse);
+      expect(m.currentCacheSizeBytes, lessThanOrEqualTo(5 * 1024 * 1024));
+      expect(
+        events.whereType<CacheEvent>().where(
+          (e) => e.action == CacheAction.evict,
+        ),
+        isNotEmpty,
+      );
+      final files = dir
+          .listSync()
+          .whereType<File>()
+          .where((f) => f.uri.pathSegments.last.startsWith('vp_'))
+          .length;
+      expect(files, 2);
+      await sub.cancel();
+      await m.dispose();
+    },
+  );
 }

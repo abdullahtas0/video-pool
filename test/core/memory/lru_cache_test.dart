@@ -162,4 +162,31 @@ void main() {
       expect(cache.length, 2);
     });
   });
+
+  group('canEvict guard', () {
+    test('skips protected entries and evicts the next candidate', () {
+      final evicted = <String>[];
+      final cache = LruCache<String, int>(
+        maxSize: 2,
+        canEvict: (k, _) => k != 'a',
+        onEvict: (k, _) => evicted.add(k),
+      );
+      cache.put('a', 1);
+      cache.put('b', 2);
+      cache.put('c', 3);
+      expect(evicted, ['b']);
+      expect(cache.containsKey('a'), isTrue);
+      expect(cache.keys, ['a', 'c']);
+    });
+
+    test('grows past maxSize when every entry is protected', () {
+      final cache = LruCache<String, int>(
+        maxSize: 1,
+        canEvict: (_, _) => false,
+      );
+      cache.put('a', 1);
+      cache.put('b', 2);
+      expect(cache.length, 2);
+    });
+  });
 }

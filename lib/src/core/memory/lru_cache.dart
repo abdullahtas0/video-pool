@@ -3,6 +3,9 @@ import 'dart:collection';
 /// A callback invoked when an entry is evicted from the cache.
 typedef EvictionCallback<K, V> = void Function(K key, V value);
 
+/// Decides whether an entry may be evicted (e.g. it is not in use).
+typedef EvictionGuard<K, V> = bool Function(K key, V value);
+
 /// A generic Least Recently Used (LRU) cache.
 ///
 /// When the cache exceeds [maxSize], the least recently accessed entry is
@@ -16,7 +19,10 @@ class LruCache<K, V> {
   /// Creates an LRU cache with the given [maxSize].
   ///
   /// [onEvict] is called whenever an entry is removed due to capacity limits.
-  LruCache({required this.maxSize, this.onEvict})
+  /// [canEvict], when given, protects entries from capacity eviction: the
+  /// least recently used entry it accepts is evicted instead. When it
+  /// rejects every entry the cache temporarily grows past [maxSize].
+  LruCache({required this.maxSize, this.onEvict, this.canEvict})
     : assert(maxSize > 0, 'maxSize must be positive');
 
   /// Maximum number of entries this cache will hold.
@@ -24,6 +30,9 @@ class LruCache<K, V> {
 
   /// Optional callback invoked when an entry is evicted.
   final EvictionCallback<K, V>? onEvict;
+
+  /// Optional guard that keeps entries (e.g. locked ones) from eviction.
+  final EvictionGuard<K, V>? canEvict;
 
   final LinkedHashMap<K, V> _map = LinkedHashMap<K, V>();
 
@@ -72,11 +81,22 @@ class LruCache<K, V> {
       return;
     }
 
-    // Evict the oldest entry if at capacity.
+    // Evict the least recently used evictable entry if at capacity.
     if (_map.length >= maxSize) {
-      final oldestKey = _map.keys.first;
-      final oldestValue = _map.remove(oldestKey) as V;
-      onEvict?.call(oldestKey, oldestValue);
+      K? victim;
+      var found = false;
+      for (final entry in _map.entries) {
+        if (canEvict == null || canEvict!(entry.key, entry.value)) {
+          victim = entry.key;
+          found = true;
+          break;
+        }
+      }
+      if (found) {
+        final victimKey = victim as K;
+        final victimValue = _map.remove(victimKey) as V;
+        onEvict?.call(victimKey, victimValue);
+      }
     }
 
     _map[key] = value;

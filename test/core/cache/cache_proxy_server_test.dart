@@ -87,6 +87,14 @@ Future<({int status, List<int> body, HttpHeaders headers})> _get(
   }
 }
 
+/// The proxy records cached bytes right after the last byte is sent, so the
+/// client can finish first; poll briefly instead of sleeping a fixed time.
+Future<void> _eventually(bool Function() condition) async {
+  for (var i = 0; i < 100 && !condition(); i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+}
+
 void main() {
   late Directory dir;
   late FilePreloadManager manager;
@@ -127,7 +135,9 @@ void main() {
           expect(res.body, origin.body);
 
           // Written through: the whole file is now cached and served from disk.
-          await Future<void>.delayed(const Duration(milliseconds: 50));
+          await _eventually(
+            () => manager.getCachedPath(source.cacheKey) != null,
+          );
           expect(manager.getCachedPath(source.cacheKey), isNotNull);
           final before = origin.requests.length;
           final again = await _get(proxied);
@@ -209,7 +219,7 @@ void main() {
 
       final seg = await _get(segs.first);
       expect(utf8.decode(seg.body), 'segment:/hls/low/seg0.ts');
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await _eventually(() => manager.isCached(origin.url('/hls/low/seg0.ts')));
       expect(manager.isCached(origin.url('/hls/low/seg0.ts')), isTrue);
     });
 
