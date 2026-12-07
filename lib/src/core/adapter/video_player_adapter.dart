@@ -123,6 +123,9 @@ class VideoPlayerAdapter implements PlayerAdapter {
         phase: PlaybackPhase.error,
         errorMessage: '$error',
       );
+      // Surface the failure so the pool marks the slot as errored instead
+      // of trying to play a source that never loaded.
+      rethrow;
     }
   }
 

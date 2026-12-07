@@ -28,13 +28,22 @@ class MediaKitAdapter implements PlayerAdapter {
   /// at the lowest variant bitrate so the first segment downloads quickly and
   /// shrinks the initial read-ahead window. ABR still adapts upward during
   /// playback. Set this to false to keep media_kit's default behavior.
+  ///
+  /// [videoControllerFactory] creates the [media_kit_video.VideoController]
+  /// that renders [player]; inject it in tests where no video output
+  /// backend exists.
   MediaKitAdapter({
     Player? player,
     PlayerConfiguration configuration = const PlayerConfiguration(),
     bool fastStartHls = true,
+    media_kit_video.VideoController Function(Player player)?
+    videoControllerFactory,
   }) : _player = player ?? Player(configuration: configuration),
        _stateNotifier = ValueNotifier<PlayerState>(const PlayerState()) {
-    _controller = media_kit_video.VideoController(_player);
+    _controller =
+        (videoControllerFactory ?? media_kit_video.VideoController.new)(
+          _player,
+        );
     _setupListeners();
     if (fastStartHls) {
       // Fire-and-forget — properties are best-effort and may be unsupported
@@ -48,6 +57,11 @@ class MediaKitAdapter implements PlayerAdapter {
   final ValueNotifier<PlayerState> _stateNotifier;
 
   final List<StreamSubscription<dynamic>> _subscriptions = [];
+
+  /// Last value of the player's `playing` stream.
+  bool _isPlaying = false;
+
+  bool _disposed = false;
 
   // Cached dimensions for memory estimation.
   int _videoWidth = 0;
@@ -77,6 +91,7 @@ class MediaKitAdapter implements PlayerAdapter {
       // Player may not have media loaded yet — ignore.
     }
 
+    if (_disposed) return;
     // Ghost-frame prevention: immediately reset state before opening the
     // new source so that any UI bound to [stateNotifier] stops rendering
     // the previous video's frames.
@@ -86,7 +101,13 @@ class MediaKitAdapter implements PlayerAdapter {
     );
 
     final mediaUri = _mediaUriForSource(source);
-    await _player.open(Media(mediaUri), play: false);
+    await _player.open(
+      Media(
+        mediaUri,
+        httpHeaders: source.headers.isEmpty ? null : source.headers,
+      ),
+      play: false,
+    );
 
     // Restore volume after new media is loaded.
     await _player.setVolume(100);
@@ -101,6 +122,11 @@ class MediaKitAdapter implements PlayerAdapter {
     // Seeking to the beginning triggers the decoder to produce the first
     // frame without starting continuous playback.
     await _player.seek(Duration.zero);
+    if (_disposed) return;
+    final phase = _stateNotifier.value.phase;
+    if (phase == PlaybackPhase.preparing) {
+      _setPhase(_isPlaying ? PlaybackPhase.playing : PlaybackPhase.ready);
+    }
   }
 
   @override
@@ -115,6 +141,8 @@ class MediaKitAdapter implements PlayerAdapter {
 
   @override
   Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
     for (final sub in _subscriptions) {
       await sub.cancel();
     }
@@ -125,6 +153,12 @@ class MediaKitAdapter implements PlayerAdapter {
     _stateNotifier.value = _stateNotifier.value.copyWith(
       phase: PlaybackPhase.disposed,
     );
+    _stateNotifier.dispose();
+  }
+
+  void _setPhase(PlaybackPhase phase) {
+    if (_disposed) return;
+    _stateNotifier.value = _stateNotifier.value.copyWith(phase: phase);
   }
 
   @override
@@ -200,42 +234,39 @@ class MediaKitAdapter implements PlayerAdapter {
   void _setupListeners() {
     _subscriptions.add(
       _player.stream.playing.listen((playing) {
+        _isPlaying = playing;
+        final current = _stateNotifier.value.phase;
+        if (current == PlaybackPhase.error) return;
         if (playing) {
-          _stateNotifier.value = _stateNotifier.value.copyWith(
-            phase: PlaybackPhase.playing,
-          );
-        } else {
-          final current = _stateNotifier.value.phase;
-          // Only transition to paused if we were previously playing.
-          if (current == PlaybackPhase.playing) {
-            _stateNotifier.value = _stateNotifier.value.copyWith(
-              phase: PlaybackPhase.paused,
-            );
+          if (current != PlaybackPhase.buffering) {
+            _setPhase(PlaybackPhase.playing);
           }
+        } else if (current == PlaybackPhase.playing ||
+            current == PlaybackPhase.buffering) {
+          _setPhase(PlaybackPhase.paused);
         }
       }),
     );
 
     _subscriptions.add(
       _player.stream.buffering.listen((isBuffering) {
+        final current = _stateNotifier.value.phase;
+        if (current == PlaybackPhase.error) return;
         if (isBuffering) {
-          _stateNotifier.value = _stateNotifier.value.copyWith(
-            phase: PlaybackPhase.buffering,
-          );
-        } else {
-          final current = _stateNotifier.value.phase;
-          if (current == PlaybackPhase.buffering) {
-            // Transition back to playing or ready depending on prior state.
-            _stateNotifier.value = _stateNotifier.value.copyWith(
-              phase: PlaybackPhase.playing,
-            );
-          }
+          // Only a stall during playback is "buffering"; loading a paused
+          // or preparing player is not.
+          if (_isPlaying) _setPhase(PlaybackPhase.buffering);
+        } else if (current == PlaybackPhase.buffering) {
+          // Back to whatever the player is really doing — never report
+          // "playing" for a paused player.
+          _setPhase(_isPlaying ? PlaybackPhase.playing : PlaybackPhase.paused);
         }
       }),
     );
 
     _subscriptions.add(
       _player.stream.error.listen((error) {
+        if (_disposed) return;
         _stateNotifier.value = _stateNotifier.value.copyWith(
           phase: PlaybackPhase.error,
           errorMessage: error,
@@ -246,6 +277,7 @@ class MediaKitAdapter implements PlayerAdapter {
     _subscriptions.add(
       _player.stream.position.listen((pos) {
         _position = pos;
+        if (_disposed) return;
         _stateNotifier.value = _stateNotifier.value.copyWith(position: pos);
       }),
     );
@@ -253,6 +285,7 @@ class MediaKitAdapter implements PlayerAdapter {
     _subscriptions.add(
       _player.stream.duration.listen((dur) {
         _duration = dur;
+        if (_disposed) return;
         _stateNotifier.value = _stateNotifier.value.copyWith(duration: dur);
       }),
     );
@@ -272,7 +305,7 @@ class MediaKitAdapter implements PlayerAdapter {
     _subscriptions.add(
       _player.stream.buffer.listen((buffer) {
         final dur = _duration;
-        if (dur.inMilliseconds > 0) {
+        if (dur.inMilliseconds > 0 && !_disposed) {
           final fraction = (buffer.inMilliseconds / dur.inMilliseconds).clamp(
             0.0,
             1.0,
@@ -288,13 +321,8 @@ class MediaKitAdapter implements PlayerAdapter {
     // transition from preparing → ready.
     _subscriptions.add(
       _player.stream.completed.listen((completed) {
-        if (completed) {
-          final current = _stateNotifier.value.phase;
-          if (current == PlaybackPhase.playing) {
-            _stateNotifier.value = _stateNotifier.value.copyWith(
-              phase: PlaybackPhase.paused,
-            );
-          }
+        if (completed && _stateNotifier.value.phase == PlaybackPhase.playing) {
+          _setPhase(PlaybackPhase.paused);
         }
       }),
     );

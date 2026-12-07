@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../adapter/player_adapter.dart';
+import '../adapter/player_state.dart';
 import '../cache/bandwidth_estimator.dart';
 import '../events/event_ring_buffer.dart';
 import '../events/metrics_snapshot.dart';
@@ -724,6 +725,7 @@ class VideoPool {
       _logger.error('Pause during release failed for entry ${entry.id}', e, st);
     }
     if (_disposed || !_entries.contains(entry)) return;
+    _unwatchAdapter(entry);
     entry.release();
   }
 
@@ -749,6 +751,7 @@ class VideoPool {
     // Claim the entry before the first await so a concurrent step cannot
     // pick the same idle entry.
     entry.assignTo(index, source);
+    _watchAdapter(entry);
     if (manager != null) {
       warmStart = manager.isCached(source.cacheKey);
       final proxied = await manager.playbackUrlFor(source);
@@ -790,6 +793,91 @@ class VideoPool {
       }
       return false;
     }
+  }
+
+  /// Adapter state listeners, keyed by entry id.
+  final Map<int, ({ValueNotifier<PlayerState> notifier, VoidCallback listener})>
+  _adapterWatches = {};
+
+  /// Mirror runtime adapter state (errors, stalls) into the entry's
+  /// lifecycle so the UI can show an error or a buffering indicator.
+  void _watchAdapter(PoolEntry entry) {
+    _unwatchAdapter(entry);
+    final ValueNotifier<PlayerState> notifier;
+    try {
+      notifier = entry.adapter.stateNotifier;
+    } catch (_) {
+      return;
+    }
+    void listener() => _onAdapterState(entry, notifier.value);
+    notifier.addListener(listener);
+    _adapterWatches[entry.id] = (notifier: notifier, listener: listener);
+  }
+
+  void _unwatchAdapter(PoolEntry entry) {
+    final watch = _adapterWatches.remove(entry.id);
+    if (watch == null) return;
+    try {
+      watch.notifier.removeListener(watch.listener);
+    } catch (_) {
+      // Adapter already disposed its notifier.
+    }
+  }
+
+  void _onAdapterState(PoolEntry entry, PlayerState state) {
+    if (_disposed || entry.isIdle || !_entries.contains(entry)) return;
+    final index = entry.assignedIndex!;
+    final current = entry.lifecycleState;
+    switch (state.phase) {
+      case PlaybackPhase.error:
+        if (current != LifecycleState.error) {
+          _logger.error(
+            'Adapter error for index $index: ${state.errorMessage}',
+          );
+          _fail(
+            entry,
+            index,
+            'PLAYBACK_ERROR',
+            state.errorMessage ?? 'unknown playback error',
+          );
+        }
+      case PlaybackPhase.buffering:
+        if (current == LifecycleState.playing) {
+          _setState(entry, LifecycleState.buffering);
+        }
+      case PlaybackPhase.playing:
+        if (current == LifecycleState.buffering) {
+          _setState(entry, LifecycleState.playing);
+        }
+      case PlaybackPhase.ready:
+        if (current == LifecycleState.preparing) {
+          _setState(entry, LifecycleState.ready);
+        }
+      case PlaybackPhase.paused:
+        if (current == LifecycleState.buffering) {
+          _setState(entry, LifecycleState.paused);
+        }
+      case PlaybackPhase.idle:
+      case PlaybackPhase.preparing:
+      case PlaybackPhase.disposed:
+        break;
+    }
+  }
+
+  /// Retry the video at [index] after an error: the entry is reset and the
+  /// slot is reconciled again from the last visibility state.
+  Future<void> retry(int index) {
+    if (_disposed) return Future<void>.value();
+    final step = _enqueue('retry', () async {
+      final entry = _getEntryForIndex(index);
+      if (entry != null) await _releaseEntry(entry);
+    });
+    if (_lastPrimaryIndex >= 0) {
+      resumeLastState();
+    } else {
+      onVisibilityChanged(primaryIndex: index, visibilityRatios: {index: 1.0});
+    }
+    return _activeReconciliation ?? step;
   }
 
   /// Get the [PoolEntry] assigned to a specific [index], if any.
@@ -1013,6 +1101,7 @@ class VideoPool {
       } catch (e, st) {
         _logger.error('Emergency dispose failed for entry ${entry.id}', e, st);
       }
+      _unwatchAdapter(entry);
       entry.disposeNotifier();
       _memoryManager.untrack(entry.id);
       toRemove.add(entry);
@@ -1094,6 +1183,7 @@ class VideoPool {
       } catch (e, st) {
         _logger.error('Dispose failed for entry ${entry.id}', e, st);
       }
+      _unwatchAdapter(entry);
       entry.disposeNotifier();
     }
 

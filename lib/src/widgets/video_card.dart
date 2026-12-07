@@ -162,11 +162,6 @@ class _VideoCardState extends State<VideoCard> {
   }
 
   void _retry(PoolEntry entry) {
-    final pool = VideoPoolProvider.of(context);
-    // Re-trigger visibility to let the pool reassign and retry.
-    pool.onVisibilityChanged(
-      primaryIndex: widget.index,
-      visibilityRatios: {widget.index: 1.0},
-    );
+    VideoPoolProvider.of(context).retry(widget.index);
   }
 }

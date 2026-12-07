@@ -210,7 +210,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(pool.getEntryForIndex(0)!.lifecycleState, LifecycleState.error);
     await pool.dispose();
-  }, skip: 'G9 ile düzelecek');
+  });
 
   test('B7 AudioFocusManager pauses on background without focus', () {
     TestWidgetsFlutterBinding.ensureInitialized();

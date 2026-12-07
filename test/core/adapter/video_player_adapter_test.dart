@@ -46,10 +46,10 @@ void main() {
       await adapter.dispose();
     });
 
-    test('reports error phase when controller creation fails', () async {
+    test('throws and reports error phase when creation fails', () async {
       fake.failCreate = true;
       final adapter = VideoPlayerAdapter();
-      await adapter.swapSource(source);
+      await expectLater(adapter.swapSource(source), throwsA(anything));
 
       expect(adapter.stateNotifier.value.phase, PlaybackPhase.error);
       expect(adapter.stateNotifier.value.errorMessage, isNotNull);
@@ -57,11 +57,11 @@ void main() {
       await adapter.dispose();
     });
 
-    test('reports error phase when the factory throws', () async {
+    test('rethrows and reports error phase when the factory throws', () async {
       final adapter = VideoPlayerAdapter(
         controllerFactory: (_) => throw StateError('boom'),
       );
-      await adapter.swapSource(source);
+      await expectLater(adapter.swapSource(source), throwsStateError);
 
       expect(adapter.stateNotifier.value.phase, PlaybackPhase.error);
       expect(adapter.stateNotifier.value.errorMessage, contains('boom'));
