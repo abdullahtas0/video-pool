@@ -35,8 +35,16 @@ jobs:
       - name: Analyze
         run: flutter analyze --fatal-infos
 
-      - name: Run tests
-        run: flutter test
+      - name: Run tests with coverage
+        run: flutter test --coverage
+
+      - name: Enforce line coverage >= 80%
+        run: |
+          awk -F: '/^LF:/{lf+=$2} /^LH:/{lh+=$2} END {
+            pct = lf ? 100 * lh / lf : 0
+            printf "Line coverage: %.1f%% (%d/%d)\n", pct, lh, lf
+            if (pct < 80) { print "Coverage is below 80%"; exit 1 }
+          }' coverage/lcov.info
 
       - name: Analyze example
         working-directory: example
