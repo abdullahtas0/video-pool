@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'fling_detector.dart';
 import 'video_pool_provider.dart';
 import 'visibility_tracker.dart';
 
@@ -52,9 +53,7 @@ class _VideoListViewState extends State<VideoListView> {
   final VisibilityTracker _visibilityTracker = const VisibilityTracker();
   int _lastPrimaryIndex = -1;
   int _lastVisibleCount = 0;
-  double _dragStartPosition = 0.0;
-  DateTime _dragStartTime = DateTime.now();
-  bool _isDragging = false;
+  final FlingDetector _fling = FlingDetector();
 
   @override
   void initState() {
@@ -85,15 +84,22 @@ class _VideoListViewState extends State<VideoListView> {
 
   @override
   Widget build(BuildContext context) {
-    return NotificationListener<ScrollNotification>(
-      onNotification: _onScroll,
-      child: ListView.builder(
-        controller: widget.controller,
-        physics: widget.physics,
-        itemCount: widget.itemCount,
-        itemExtent: widget.itemExtent,
-        padding: widget.padding,
-        itemBuilder: widget.itemBuilder,
+    void track(PointerEvent e) => _fling.onPointer(e, context);
+    return Listener(
+      onPointerDown: track,
+      onPointerMove: track,
+      onPointerUp: track,
+      onPointerCancel: track,
+      child: NotificationListener<ScrollNotification>(
+        onNotification: _onScroll,
+        child: ListView.builder(
+          controller: widget.controller,
+          physics: widget.physics,
+          itemCount: widget.itemCount,
+          itemExtent: widget.itemExtent,
+          padding: widget.padding,
+          itemBuilder: widget.itemBuilder,
+        ),
       ),
     );
   }
@@ -126,26 +132,15 @@ class _VideoListViewState extends State<VideoListView> {
       }
     }
 
-    // Track drag for velocity estimation (prediction engine).
-    if (notification is ScrollStartNotification) {
-      _isDragging = notification.dragDetails != null;
-      _dragStartPosition = notification.metrics.pixels;
-      _dragStartTime = DateTime.now();
-    } else if (notification is ScrollEndNotification && _isDragging) {
-      final dt = DateTime.now().difference(_dragStartTime).inMilliseconds;
-      if (dt > 0) {
-        final velocity =
-            (notification.metrics.pixels - _dragStartPosition) / dt * 1000;
-        if (velocity.abs() > 0) {
-          pool.onScrollUpdate(
-            position: notification.metrics.pixels,
-            velocity: velocity,
-            itemExtent: extent,
-            itemCount: widget.itemCount,
-          );
-        }
-      }
-      _isDragging = false;
+    // When the finger lifts, predict where the fling lands.
+    final fling = _fling.onNotification(notification);
+    if (fling != null) {
+      pool.onScrollUpdate(
+        position: fling.position,
+        velocity: fling.velocity,
+        itemExtent: extent,
+        itemCount: widget.itemCount,
+      );
     }
 
     return false;

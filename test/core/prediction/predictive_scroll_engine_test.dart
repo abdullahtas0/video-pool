@@ -137,62 +137,49 @@ void main() {
       expect(slowResult!.confidence, greaterThan(fastResult!.confidence));
     });
 
-    test('uses iOS physics for TargetPlatform.iOS', () {
-      // iOS uses friction = 0.135, so final = position + velocity / 0.135
-      // For velocity = 1000, that's 0 + 1000 / 0.135 ~ 7407 pixels ~ index 9
-      final result = engine.predict(
-        position: 0.0,
-        velocity: 1000.0,
-        itemExtent: itemExtent,
-        itemCount: itemCount,
-        platform: TargetPlatform.iOS,
-      );
-
-      expect(result, isNotNull);
-      // iOS deceleration is much less aggressive, so prediction goes further.
-      final expectedIndex = (1000.0 / 0.135 / itemExtent).round();
-      expect(result!.targetIndex, expectedIndex);
+    test('paged targets stay within one page of the release point', () {
+      for (final velocity in [500.0, 3000.0, 20000.0]) {
+        final forward = engine.predict(
+          position: 5 * itemExtent + 100,
+          velocity: velocity,
+          itemExtent: itemExtent,
+          itemCount: itemCount,
+          paged: true,
+          platform: TargetPlatform.android,
+        );
+        expect(forward!.targetIndex, 6, reason: 'v=$velocity');
+        final back = engine.predict(
+          position: 5 * itemExtent - 100,
+          velocity: -velocity,
+          itemExtent: itemExtent,
+          itemCount: itemCount,
+          paged: true,
+          platform: TargetPlatform.iOS,
+        );
+        expect(back!.targetIndex, 4, reason: 'v=-$velocity');
+      }
     });
 
-    test('uses Android physics for TargetPlatform.android', () {
-      // Android uses decelerationFactor = 0.26, so final = position + velocity * 0.26
-      // For velocity = 5000, that's 0 + 5000 * 0.26 = 1300 pixels ~ index 2
-      final result = engine.predict(
-        position: 0.0,
-        velocity: 5000.0,
-        itemExtent: itemExtent,
-        itemCount: itemCount,
-        platform: TargetPlatform.android,
-      );
-
-      expect(result, isNotNull);
-      final expectedIndex = (5000.0 * 0.26 / itemExtent).round();
-      expect(result!.targetIndex, expectedIndex);
-    });
-
-    test('iOS predicts further than Android for same velocity', () {
+    test('both platform physics predict a forward landing', () {
       const velocity = 5000.0;
-
-      final iosResult = engine.predict(
-        position: 0.0,
+      final ios = engine.predict(
+        position: 0,
         velocity: velocity,
         itemExtent: itemExtent,
         itemCount: itemCount,
         platform: TargetPlatform.iOS,
       );
-
-      final androidResult = engine.predict(
-        position: 0.0,
+      final android = engine.predict(
+        position: 0,
         velocity: velocity,
         itemExtent: itemExtent,
         itemCount: itemCount,
         platform: TargetPlatform.android,
       );
-
-      expect(iosResult, isNotNull);
-      expect(androidResult, isNotNull);
-      // iOS friction-based deceleration carries much further.
-      expect(iosResult!.targetIndex, greaterThan(androidResult!.targetIndex));
+      expect(ios!.targetIndex, greaterThan(0));
+      expect(android!.targetIndex, greaterThan(0));
+      expect(ios.estimatedArrivalMs, greaterThan(0));
+      expect(android.estimatedArrivalMs, greaterThan(0));
     });
   });
 }

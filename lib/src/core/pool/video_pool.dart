@@ -576,13 +576,16 @@ class VideoPool {
   /// land. When confidence is high enough (>= 0.7) and a [FilePreloadManager]
   /// is available, triggers a disk prefetch for the predicted target video.
   ///
-  /// Widgets should call this from [ScrollNotification] handlers or custom
-  /// scroll listeners.
+  /// Call it once per fling, when the finger lifts, with the release
+  /// [velocity] (pixels/second, positive towards higher indices). Set
+  /// [paged] for page-snapping views such as `PageView`. `VideoFeedView`
+  /// and `VideoListView` do this for you.
   void onScrollUpdate({
     required double position,
     required double velocity,
     required double itemExtent,
     required int itemCount,
+    bool paged = false,
   }) {
     if (_disposed) return;
 
@@ -591,6 +594,7 @@ class VideoPool {
       velocity: velocity,
       itemExtent: itemExtent,
       itemCount: itemCount,
+      paged: paged,
     );
 
     if (prediction == null) {
